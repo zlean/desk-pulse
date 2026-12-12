@@ -32,6 +32,11 @@ portable:
   artifactName: '${productName}-${version}-win-${arch}-portable.${ext}'
 mac:
   icon: build/icon.png
+  identity: '-'
+  timestamp: none
+  hardenedRuntime: false
+  gatekeeperAssess: false
+  notarize: false
   target:
     - target: dmg
       arch:
@@ -43,7 +48,6 @@ mac:
         - x64
   category: public.app-category.productivity
   artifactName: '${productName}-${version}-mac-${arch}.${ext}'
-  hardenedRuntime: true
   entitlements: build/entitlements.mac.plist
   entitlementsInherit: build/entitlements.mac.plist
   extendInfo:
