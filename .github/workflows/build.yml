@@ -1,4 +1,4 @@
-name: Build & Release Windows & macOS Installers
+name: Build & Release Windows, macOS & Linux Installers
 
 on:
   workflow_dispatch:
@@ -11,8 +11,12 @@ permissions:
 
 jobs:
   build-windows:
-    name: Build Windows (x64 NSIS + Portable)
+    name: Build Windows (${{ matrix.arch }} NSIS + Portable)
     runs-on: windows-latest
+    strategy:
+      fail-fast: false
+      matrix:
+        arch: [x64, arm64]
     steps:
       - uses: actions/checkout@v5
       - uses: actions/setup-node@v5
@@ -20,19 +24,20 @@ jobs:
           node-version: 22
           cache: npm
       - run: npm ci
-      - run: npm run dist:win
-      - name: Verify Windows installer artifacts
+      - name: Build Windows ${{ matrix.arch }} installers
+        run: npm run build && npx electron-builder --win --${{ matrix.arch }} --config electron-builder.yml --publish never
+      - name: Verify Windows ${{ matrix.arch }} artifacts
         shell: pwsh
         run: |
-          $files = Get-ChildItem -Path dist -Filter "*.exe"
+          $files = Get-ChildItem -Path dist -Filter "*-win-${{ matrix.arch }}-*.exe"
           $files | Format-Table Name, Length
           if ($files.Count -lt 2) {
-            throw "Expected at least 2 Windows .exe installers, found $($files.Count)"
+            throw "Expected 2 Windows ${{ matrix.arch }} .exe installers (setup + portable), found $($files.Count)"
           }
       - uses: actions/upload-artifact@v4
         with:
-          name: DeskPulse-Windows
-          path: dist/*.exe
+          name: DeskPulse-Windows-${{ matrix.arch }}
+          path: dist/*-win-${{ matrix.arch }}-*.exe
           if-no-files-found: error
 
   build-macos:
@@ -64,9 +69,47 @@ jobs:
             dist/*.zip
           if-no-files-found: error
 
+  build-linux:
+    name: Build Linux (${{ matrix.arch }} AppImage + deb + rpm + tar.gz)
+    runs-on: ubuntu-latest
+    strategy:
+      fail-fast: false
+      matrix:
+        arch: [x64, arm64]
+    steps:
+      - uses: actions/checkout@v5
+      - uses: actions/setup-node@v5
+        with:
+          node-version: 22
+          cache: npm
+      - name: Install rpmbuild for .rpm packaging
+        run: sudo apt-get update && sudo apt-get install -y rpm
+      - run: npm ci
+      - name: Build Linux ${{ matrix.arch }} installers
+        run: npm run build && npx electron-builder --linux --${{ matrix.arch }} --config electron-builder.yml --publish never
+      - name: Verify Linux ${{ matrix.arch }} artifacts
+        shell: bash
+        run: |
+          ls -lh dist/*-linux-${{ matrix.arch }}.*
+          for ext in AppImage deb rpm tar.gz; do
+            if ! compgen -G "dist/*-linux-${{ matrix.arch }}.${ext}" > /dev/null; then
+              echo "Missing Linux ${{ matrix.arch }} .${ext} artifact"
+              exit 1
+            fi
+          done
+      - uses: actions/upload-artifact@v4
+        with:
+          name: DeskPulse-Linux-${{ matrix.arch }}
+          path: |
+            dist/*-linux-${{ matrix.arch }}.AppImage
+            dist/*-linux-${{ matrix.arch }}.deb
+            dist/*-linux-${{ matrix.arch }}.rpm
+            dist/*-linux-${{ matrix.arch }}.tar.gz
+          if-no-files-found: error
+
   publish-release:
-    name: Attach All Platform Installers to Release
-    needs: [build-windows, build-macos]
+    name: Attach All Platform Installers (Win + macOS + Linux) to Release
+    needs: [build-windows, build-macos, build-linux]
     if: startsWith(github.ref, 'refs/tags/v')
     runs-on: ubuntu-latest
     steps:
@@ -74,10 +117,16 @@ jobs:
         with:
           path: release-assets
           merge-multiple: true
-      - name: Verify complete cross-platform release bundle
+      - name: Verify complete cross-platform release bundle (16 installers)
         run: |
           ls -lh release-assets
-          for pattern in "*-win-x64-setup.exe" "*-win-x64-portable.exe" "*-mac-arm64.dmg" "*-mac-x64.dmg" "*-mac-arm64.zip" "*-mac-x64.zip"; do
+          for pattern in \
+            "*-win-x64-setup.exe" "*-win-x64-portable.exe" \
+            "*-win-arm64-setup.exe" "*-win-arm64-portable.exe" \
+            "*-mac-arm64.dmg" "*-mac-arm64.zip" \
+            "*-mac-x64.dmg" "*-mac-x64.zip" \
+            "*-linux-x64.AppImage" "*-linux-x64.deb" "*-linux-x64.rpm" "*-linux-x64.tar.gz" \
+            "*-linux-arm64.AppImage" "*-linux-arm64.deb" "*-linux-arm64.rpm" "*-linux-arm64.tar.gz"; do
             if ! compgen -G "release-assets/${pattern}" > /dev/null; then
               echo "Missing expected release asset matching ${pattern}"
               exit 1
@@ -92,3 +141,7 @@ jobs:
             release-assets/*.exe
             release-assets/*.dmg
             release-assets/*.zip
+            release-assets/*.AppImage
+            release-assets/*.deb
+            release-assets/*.rpm
+            release-assets/*.tar.gz

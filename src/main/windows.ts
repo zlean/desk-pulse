@@ -16,6 +16,7 @@ import {
   computeDefaultPetPosition
 } from './overlayLayout'
 import type { DeskPulseStore } from './store'
+import { createAppWindowIcon } from './tray'
 
 export class WindowManager {
   private petWin: BrowserWindow | null = null
@@ -194,6 +195,8 @@ export class WindowManager {
 
     if (process.platform === 'darwin') {
       win.setVisibleOnAllWorkspaces(true, { visibleOnFullScreen: true })
+    } else if (process.platform === 'linux') {
+      win.setVisibleOnAllWorkspaces(true)
     }
 
     win.webContents.setWindowOpenHandler(({ url }) => {
@@ -260,6 +263,8 @@ export class WindowManager {
 
     if (process.platform === 'darwin') {
       win.setVisibleOnAllWorkspaces(true, { visibleOnFullScreen: true })
+    } else if (process.platform === 'linux') {
+      win.setVisibleOnAllWorkspaces(true)
     }
 
     win.webContents.setWindowOpenHandler(({ url }) => {
@@ -565,6 +570,7 @@ export class WindowManager {
       frame: false,
       titleBarStyle: 'hidden',
       backgroundColor: bgColor,
+      icon: process.platform === 'linux' ? createAppWindowIcon() : undefined,
       show: false,
       webPreferences: {
         preload: path.join(__dirname, '../preload/index.js'),
@@ -651,6 +657,8 @@ export class WindowManager {
     win.setAlwaysOnTop(true, process.platform === 'darwin' ? 'floating' : 'screen-saver')
     if (process.platform === 'darwin') {
       win.setVisibleOnAllWorkspaces(true, { visibleOnFullScreen: true })
+    } else if (process.platform === 'linux') {
+      win.setVisibleOnAllWorkspaces(true)
     }
 
     win.once('ready-to-show', () => {

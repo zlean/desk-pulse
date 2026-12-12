@@ -1,5 +1,6 @@
 import { app, BrowserWindow, dialog, globalShortcut, ipcMain, shell } from 'electron'
 import fs from 'fs'
+import os from 'os'
 import path from 'path'
 import type {
   AiConfig,
@@ -32,9 +33,49 @@ let tray: DeskPulseTray
 let activeShortcut: string | null = null
 let shortcutError: string | undefined
 
+if (process.platform === 'linux') {
+  // Ensure X11/Wayland compositors allocate RGBA visuals for transparent pet & bubble overlays
+  app.commandLine.appendSwitch('enable-transparent-visuals')
+}
+
 const gotLock = app.requestSingleInstanceLock()
 if (!gotLock) {
   app.quit()
+}
+
+function applyLaunchAtLogin(enabled: boolean): void {
+  if (!app.isPackaged) return
+  try {
+    if (process.platform === 'linux') {
+      const autostartDir = path.join(
+        process.env.XDG_CONFIG_HOME || path.join(os.homedir(), '.config'),
+        'autostart'
+      )
+      const desktopFile = path.join(autostartDir, 'deskpulse.desktop')
+      if (enabled) {
+        fs.mkdirSync(autostartDir, { recursive: true })
+        const execTarget = process.env.APPIMAGE || process.execPath
+        const escapedExec = execTarget.includes(' ') ? `"${execTarget}"` : execTarget
+        const content = [
+          '[Desktop Entry]',
+          'Type=Application',
+          'Name=DeskPulse',
+          'Comment=Cross-platform 3D desktop companion & strong notification gateway',
+          `Exec=${escapedExec} --background`,
+          'Terminal=false',
+          'X-GNOME-Autostart-enabled=true',
+          ''
+        ].join('\n')
+        fs.writeFileSync(desktopFile, content, 'utf8')
+      } else if (fs.existsSync(desktopFile)) {
+        fs.unlinkSync(desktopFile)
+      }
+      return
+    }
+    app.setLoginItemSettings({ openAtLogin: enabled })
+  } catch (err) {
+    console.warn('[DeskPulse] Failed to update launch-at-login:', err)
+  }
 }
 
 function resolveMcpServerPath(): string {
@@ -132,8 +173,8 @@ function setupIpc(): void {
     if (patch.alwaysOnTop !== undefined || patch.displayMode !== undefined) {
       windows.syncOverlaySettings()
     }
-    if (patch.launchAtLogin !== undefined && app.isPackaged) {
-      app.setLoginItemSettings({ openAtLogin: next.launchAtLogin })
+    if (patch.launchAtLogin !== undefined) {
+      applyLaunchAtLogin(next.launchAtLogin)
     }
     if (patch.globalShortcut !== undefined && patch.globalShortcut !== prev.globalShortcut) {
       const ok = registerAppShortcut(next.globalShortcut)
@@ -505,7 +546,14 @@ app.whenReady().then(async () => {
   registerAppShortcut(store.getSettings().globalShortcut)
 
   windows.attachScreenListeners()
-  windows.createOverlayWindows()
+  if (process.platform === 'linux') {
+    // Give Linux X11/Wayland compositor a brief moment to initialize RGBA visuals before showing transparent overlays
+    setTimeout(() => {
+      windows.createOverlayWindows()
+    }, 250)
+  } else {
+    windows.createOverlayWindows()
+  }
   // Open dashboard on startup unless --background flag is passed
   if (!process.argv.includes('--background')) {
     windows.openDashboard('notifications')
@@ -526,5 +574,5 @@ app.on('before-quit', async () => {
 })
 
 app.on('window-all-closed', () => {
-  // Keep running in system tray on both Windows & macOS
+  // Keep running in system tray across Windows, macOS & Linux
 })

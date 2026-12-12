@@ -24,21 +24,21 @@ function pngChunk(type: string, data: Buffer): Buffer {
 }
 
 /**
- * Generates a crisp 32x32 glowing indigo-cyan rounded DeskPulse badge PNG buffer
- * so the tray icon works identically on Windows and macOS with zero missing asset files.
+ * Generates a crisp glowing indigo-cyan rounded DeskPulse badge PNG buffer
+ * so the tray and Linux window icon work identically on Windows, macOS, and Linux.
  */
-function generateTrayPng(hasPending: boolean): Buffer {
-  const size = 32
+function generateTrayPng(hasPending: boolean, size = 32): Buffer {
   const raw = Buffer.alloc((size * 4 + 1) * size)
   const cx = (size - 1) / 2
   const cy = (size - 1) / 2
+  const scale = size / 32
 
   for (let y = 0; y < size; y++) {
     const rowStart = y * (size * 4 + 1)
     raw[rowStart] = 0
     for (let x = 0; x < size; x++) {
-      const dx = x - cx
-      const dy = y - cy
+      const dx = (x - cx) / scale
+      const dy = (y - cy) / scale
       const dist = Math.sqrt(dx * dx + dy * dy)
       const px = rowStart + 1 + x * 4
 
@@ -75,8 +75,8 @@ function generateTrayPng(hasPending: boolean): Buffer {
 
       // Red-coral unread dot at top-right when notifications are pending
       if (hasPending) {
-        const bdx = x - 24.5
-        const bdy = y - 7.5
+        const bdx = x / scale - 24.5
+        const bdy = y / scale - 7.5
         const bDist = Math.sqrt(bdx * bdx + bdy * bdy)
         if (bDist <= 5.2) {
           const alpha = bDist > 4.2 ? Math.max(0, 1 - (bDist - 4.2)) : 1
@@ -106,6 +106,10 @@ function generateTrayPng(hasPending: boolean): Buffer {
     pngChunk('IDAT', compressed),
     pngChunk('IEND', Buffer.alloc(0))
   ])
+}
+
+export function createAppWindowIcon(): Electron.NativeImage {
+  return nativeImage.createFromBuffer(generateTrayPng(false, 64))
 }
 
 export interface TrayActions {

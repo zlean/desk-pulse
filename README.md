@@ -1,24 +1,29 @@
-# DeskPulse — 跨平台 3D 萌宠挂件与开放式桌面强提醒网关
+# DeskPulse — 全平台 3D 萌宠挂件与开放式桌面强提醒网关
 
-**DeskPulse** 是一款面向 **Windows & macOS** 的商业级桌面伴侣与开放式强提醒交互应用：将高颜值 3D 潮玩萌宠 / VisionOS 液态玻璃静态挂件与本地推送交互网关融为一体，让你的 AI Agent、脚本、监控系统或业务服务都能随时触达你并拿到实时决策反馈。
+**DeskPulse** 是一款面向 **Windows、macOS 与 Linux** 全平台的商业级桌面伴侣与开放式强提醒交互应用：将高颜值 3D 潮玩萌宠 / VisionOS 液态玻璃静态挂件与本地推送交互网关融为一体，让你的 AI Agent、脚本、监控系统或业务服务都能随时触达你并拿到实时决策反馈。
 
 ---
 
-## 下载与安装指南（Windows / macOS 全平台）
+## 下载与安装指南（Windows / macOS / Linux 全平台全架构）
 
-前往本仓库的 **Releases** 页面下载对应系统的安装包：
+前往本仓库的 **Releases** 页面下载对应系统与芯片架构的安装包（共 16 个全平台构建产物）：
 
-| 平台与芯片 | 推荐安装包 | 备选包 |
+| 操作系统与芯片架构 | 推荐安装包 | 其他格式 / 便携版 |
 | --- | --- | --- |
-| **Windows 10/11 (x64)** | `DeskPulse-x.x.x-win-x64-setup.exe`（标准安装向导，带快捷方式） | `DeskPulse-x.x.x-win-x64-portable.exe`（免安装便携版） |
-| **macOS Apple Silicon（M1 / M2 / M3 / M4）** | `DeskPulse-x.x.x-mac-arm64.dmg` | `DeskPulse-x.x.x-mac-arm64.zip` |
-| **macOS Intel 芯片** | `DeskPulse-x.x.x-mac-x64.dmg` | `DeskPulse-x.x.x-mac-x64.zip` |
+| **Windows 10/11 (x64)** | `DeskPulse-x.x.x-win-x64-setup.exe`（标准安装向导） | `DeskPulse-x.x.x-win-x64-portable.exe`（免安装便携版） |
+| **Windows 11 ARM (arm64)** | `DeskPulse-x.x.x-win-arm64-setup.exe`（骁龙 / ARM 虚拟机） | `DeskPulse-x.x.x-win-arm64-portable.exe` |
+| **macOS Apple Silicon（M1–M4）** | `DeskPulse-x.x.x-mac-arm64.dmg` | `DeskPulse-x.x.x-mac-arm64.zip` |
+| **macOS Intel 芯片（x64）** | `DeskPulse-x.x.x-mac-x64.dmg` | `DeskPulse-x.x.x-mac-x64.zip` |
+| **Linux x64（Ubuntu / Debian / Deepin / UOS）** | `DeskPulse-x.x.x-linux-x64.deb` | `AppImage` / `.tar.gz` |
+| **Linux x64（Fedora / RHEL / openSUSE）** | `DeskPulse-x.x.x-linux-x64.rpm` | `AppImage` / `.tar.gz` |
+| **Linux x64（通用免安装 / Arch / Nix）** | `DeskPulse-x.x.x-linux-x64.AppImage` | `DeskPulse-x.x.x-linux-x64.tar.gz` |
+| **Linux ARM64（树莓派 / 飞腾 / 鲲鹏 / ARM VM）** | `DeskPulse-x.x.x-linux-arm64.deb` / `.AppImage` | `.rpm` / `.tar.gz` |
 
-> **如何查看 Mac 芯片类型**：点击屏幕左上角  →「关于本机」，查看「芯片」为 `Apple M1/M2/M3/M4` 请下载 `arm64`，为 `Intel` 请下载 `x64`。
+---
 
 ### macOS 安装与签名提示解决（重要）
 
-本应用为私有自用项目，未购买 Apple 付费开发者公证证书（CI 已进行 Ad-hoc 本地签名）。首次从浏览器下载打开时，macOS Gatekeeper 会给下载文件附加 `com.apple.quarantine` 隔离属性，从而提示：
+本应用为私有自用项目，未购买 Apple 付费开发者公证证书（CI 已内置 Ad-hoc 本地签名）。首次从浏览器下载打开时，macOS Gatekeeper 会给下载文件附加 `com.apple.quarantine` 隔离属性，从而提示：
 
 - **“DeskPulse”已损坏，无法打开。你应该将它移到废纸篓。**
 - 或 **无法打开“DeskPulse”，因为无法验证开发者。**
@@ -34,7 +39,7 @@
 sudo xattr -rd com.apple.quarantine /Applications/DeskPulse.app
 ```
 
-> 也可以直接执行不带 `sudo` 的完整清除命令：
+> 也可以直接执行不带 `sudo` 的清除命令：
 > ```bash
 > xattr -cr /Applications/DeskPulse.app
 > ```
@@ -60,6 +65,41 @@ codesign --force --deep --sign - /Applications/DeskPulse.app
 
 - **本地网络（Local Network）**：建议点击「允许」，用于接收局域网其他设备 / Docker / 服务器推送的强提醒。
 - **麦克风（Microphone）**：仅在使用语音速记待办 / 随手记时申请，不用可忽略。
+
+---
+
+### Linux 安装与运行说明（Ubuntu / Debian / Fedora / Arch 等）
+
+#### 1. `.deb` 安装（Ubuntu / Debian / Mint / Deepin / UOS / 麒麟，推荐）
+
+```bash
+sudo apt install ./DeskPulse-0.2.0-linux-x64.deb
+# ARM64 请替换为 DeskPulse-0.2.0-linux-arm64.deb
+```
+
+#### 2. `.rpm` 安装（Fedora / RHEL / CentOS / openSUSE）
+
+```bash
+sudo dnf install ./DeskPulse-0.2.0-linux-x64.rpm
+# 或 openSUSE: sudo zypper install ./DeskPulse-0.2.0-linux-x64.rpm
+```
+
+#### 3. `.AppImage` 免安装运行（全发行版通用）
+
+```bash
+chmod +x DeskPulse-0.2.0-linux-x64.AppImage
+./DeskPulse-0.2.0-linux-x64.AppImage
+```
+
+> **Ubuntu 24.04+ 运行 AppImage 常见问题**：
+> - 若提示缺少 `libfuse.so.2`，安装 `sudo apt install libfuse2t64` 或追加 `--appimage-extract-and-run` 运行。
+> - 若提示 Chromium SUID sandbox / AppArmor 权限错误，推荐直接使用 `.deb` 安装，或在启动 AppImage / `.tar.gz` 时加上 `--no-sandbox`：
+>   ```bash
+>   ./DeskPulse-0.2.0-linux-x64.AppImage --no-sandbox
+>   ```
+> - 透明桌面挂件依赖桌面合成器（GNOME / KDE Plasma / XFCE 合成器默认已开启）；若使用极简平铺窗口管理器（如 i3），建议开启 `picom` 等合成器以获得完美透明边缘。
+
+---
 
 ### Windows 安装提示说明
 
@@ -87,21 +127,26 @@ codesign --force --deep --sign - /Applications/DeskPulse.app
 
 ---
 
-## 本地开发与打包
+## 本地开发与全平台打包
 
 ```bash
 # 开发运行
 npm install
 npm run dev
 
-# 打包 Windows（生成 NSIS 安装包 + 免安装绿色便携版 .exe，输出到 dist/）
-npm run dist:win
+# Windows（NSIS 安装包 + 便携绿色版 .exe）
+npm run dist:win         # x64
+npm run dist:win:arm64   # arm64
 
-# 打包 macOS（需在 macOS 机器上运行，生成 arm64 + x64 的 .dmg 与 .zip，输出到 dist/）
+# macOS（需在 macOS 运行，生成 arm64 + x64 的 .dmg 与 .zip）
 npm run dist:mac
+
+# Linux（需在 Linux 运行，生成 AppImage + deb + rpm + tar.gz）
+npm run dist:linux       # x64
+npm run dist:linux:arm64 # arm64
 ```
 
-> **云端双平台自动发布**：仓库已内置 [.github/workflows/build.yml](.github/workflows/build.yml)，推送 `v*` 标签（如 `git tag v0.2.0 && git push origin v0.2.0`）或在 Actions 页面点击「Run workflow」，即可在 GitHub 云端同时构建 Windows（x64）+ macOS（arm64 & x64）全套安装包，并自动附加到对应 Release。
+> **云端全平台自动发布**：仓库已内置 [.github/workflows/build.yml](.github/workflows/build.yml)，推送 `v*` 标签或在 Actions 页面点击「Run workflow」，即可在 GitHub 云端并行构建 **Windows (x64/arm64) + macOS (arm64/x64) + Linux (x64/arm64)** 全部 16 个安装包，并自动附加到对应 Release。
 
 ---
 

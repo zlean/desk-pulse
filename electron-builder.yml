@@ -14,12 +14,8 @@ asarUnpack:
 win:
   icon: build/icon.ico
   target:
-    - target: nsis
-      arch:
-        - x64
-    - target: portable
-      arch:
-        - x64
+    - nsis
+    - portable
 nsis:
   artifactName: '${productName}-${version}-win-${arch}-setup.${ext}'
   oneClick: false
@@ -53,3 +49,19 @@ mac:
   extendInfo:
     NSMicrophoneUsageDescription: DeskPulse 需要访问麦克风以支持语音速记待办与日常记录。
     NSLocalNetworkUsageDescription: DeskPulse 本地推送网关需要监听内网端口以接收局域网应用通知。
+linux:
+  icon: build/icon.png
+  category: Utility
+  maintainer: 'DeskPulse <noreply@deskpulse.app>'
+  synopsis: 跨平台 3D 萌宠挂件与开放式桌面强提醒网关
+  artifactName: '${productName}-${version}-linux-${arch}.${ext}'
+  desktop:
+    entry:
+      Name: DeskPulse
+      Comment: Cross-platform 3D desktop companion & strong notification gateway
+      StartupWMClass: DeskPulse
+  target:
+    - AppImage
+    - deb
+    - rpm
+    - tar.gz
