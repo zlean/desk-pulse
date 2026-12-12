@@ -54,6 +54,7 @@ linux:
   category: Utility
   maintainer: 'DeskPulse <noreply@deskpulse.app>'
   synopsis: 跨平台 3D 萌宠挂件与开放式桌面强提醒网关
+  syncDesktopName: true
   artifactName: '${productName}-${version}-linux-${arch}.${ext}'
   desktop:
     entry:

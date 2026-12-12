@@ -14,10 +14,10 @@
 | **Windows 11 ARM (arm64)** | `DeskPulse-x.x.x-win-arm64-setup.exe`（骁龙 / ARM 虚拟机） | `DeskPulse-x.x.x-win-arm64-portable.exe` |
 | **macOS Apple Silicon（M1–M4）** | `DeskPulse-x.x.x-mac-arm64.dmg` | `DeskPulse-x.x.x-mac-arm64.zip` |
 | **macOS Intel 芯片（x64）** | `DeskPulse-x.x.x-mac-x64.dmg` | `DeskPulse-x.x.x-mac-x64.zip` |
-| **Linux x64（Ubuntu / Debian / Deepin / UOS）** | `DeskPulse-x.x.x-linux-x64.deb` | `AppImage` / `.tar.gz` |
-| **Linux x64（Fedora / RHEL / openSUSE）** | `DeskPulse-x.x.x-linux-x64.rpm` | `AppImage` / `.tar.gz` |
-| **Linux x64（通用免安装 / Arch / Nix）** | `DeskPulse-x.x.x-linux-x64.AppImage` | `DeskPulse-x.x.x-linux-x64.tar.gz` |
-| **Linux ARM64（树莓派 / 飞腾 / 鲲鹏 / ARM VM）** | `DeskPulse-x.x.x-linux-arm64.deb` / `.AppImage` | `.rpm` / `.tar.gz` |
+| **Linux x64（Ubuntu / Debian / Deepin / UOS）** | `DeskPulse-x.x.x-linux-amd64.deb` | `x86_64.AppImage` / `x64.tar.gz` |
+| **Linux x64（Fedora / RHEL / openSUSE）** | `DeskPulse-x.x.x-linux-x86_64.rpm` | `x86_64.AppImage` / `x64.tar.gz` |
+| **Linux x64（通用免安装 / Arch / Nix）** | `DeskPulse-x.x.x-linux-x86_64.AppImage` | `DeskPulse-x.x.x-linux-x64.tar.gz` |
+| **Linux ARM64（树莓派 / 飞腾 / 鲲鹏 / ARM VM）** | `DeskPulse-x.x.x-linux-arm64.deb` / `arm64.AppImage` | `aarch64.rpm` / `arm64.tar.gz` |
 
 ---
 
@@ -73,29 +73,30 @@ codesign --force --deep --sign - /Applications/DeskPulse.app
 #### 1. `.deb` 安装（Ubuntu / Debian / Mint / Deepin / UOS / 麒麟，推荐）
 
 ```bash
-sudo apt install ./DeskPulse-0.2.0-linux-x64.deb
+sudo apt install ./DeskPulse-0.2.0-linux-amd64.deb
 # ARM64 请替换为 DeskPulse-0.2.0-linux-arm64.deb
 ```
 
 #### 2. `.rpm` 安装（Fedora / RHEL / CentOS / openSUSE）
 
 ```bash
-sudo dnf install ./DeskPulse-0.2.0-linux-x64.rpm
-# 或 openSUSE: sudo zypper install ./DeskPulse-0.2.0-linux-x64.rpm
+sudo dnf install ./DeskPulse-0.2.0-linux-x86_64.rpm
+# 或 openSUSE: sudo zypper install ./DeskPulse-0.2.0-linux-x86_64.rpm
+# ARM64 请替换为 DeskPulse-0.2.0-linux-aarch64.rpm
 ```
 
 #### 3. `.AppImage` 免安装运行（全发行版通用）
 
 ```bash
-chmod +x DeskPulse-0.2.0-linux-x64.AppImage
-./DeskPulse-0.2.0-linux-x64.AppImage
+chmod +x DeskPulse-0.2.0-linux-x86_64.AppImage
+./DeskPulse-0.2.0-linux-x86_64.AppImage
 ```
 
 > **Ubuntu 24.04+ 运行 AppImage 常见问题**：
 > - 若提示缺少 `libfuse.so.2`，安装 `sudo apt install libfuse2t64` 或追加 `--appimage-extract-and-run` 运行。
 > - 若提示 Chromium SUID sandbox / AppArmor 权限错误，推荐直接使用 `.deb` 安装，或在启动 AppImage / `.tar.gz` 时加上 `--no-sandbox`：
 >   ```bash
->   ./DeskPulse-0.2.0-linux-x64.AppImage --no-sandbox
+>   ./DeskPulse-0.2.0-linux-x86_64.AppImage --no-sandbox
 >   ```
 > - 透明桌面挂件依赖桌面合成器（GNOME / KDE Plasma / XFCE 合成器默认已开启）；若使用极简平铺窗口管理器（如 i3），建议开启 `picom` 等合成器以获得完美透明边缘。
 

@@ -90,9 +90,9 @@ jobs:
       - name: Verify Linux ${{ matrix.arch }} artifacts
         shell: bash
         run: |
-          ls -lh dist/*-linux-${{ matrix.arch }}.*
+          ls -lh dist/*.AppImage dist/*.deb dist/*.rpm dist/*.tar.gz
           for ext in AppImage deb rpm tar.gz; do
-            if ! compgen -G "dist/*-linux-${{ matrix.arch }}.${ext}" > /dev/null; then
+            if ! compgen -G "dist/*.${ext}" > /dev/null; then
               echo "Missing Linux ${{ matrix.arch }} .${ext} artifact"
               exit 1
             fi
@@ -101,10 +101,10 @@ jobs:
         with:
           name: DeskPulse-Linux-${{ matrix.arch }}
           path: |
-            dist/*-linux-${{ matrix.arch }}.AppImage
-            dist/*-linux-${{ matrix.arch }}.deb
-            dist/*-linux-${{ matrix.arch }}.rpm
-            dist/*-linux-${{ matrix.arch }}.tar.gz
+            dist/*.AppImage
+            dist/*.deb
+            dist/*.rpm
+            dist/*.tar.gz
           if-no-files-found: error
 
   publish-release:
@@ -125,8 +125,8 @@ jobs:
             "*-win-arm64-setup.exe" "*-win-arm64-portable.exe" \
             "*-mac-arm64.dmg" "*-mac-arm64.zip" \
             "*-mac-x64.dmg" "*-mac-x64.zip" \
-            "*-linux-x64.AppImage" "*-linux-x64.deb" "*-linux-x64.rpm" "*-linux-x64.tar.gz" \
-            "*-linux-arm64.AppImage" "*-linux-arm64.deb" "*-linux-arm64.rpm" "*-linux-arm64.tar.gz"; do
+            "*-linux-x86_64.AppImage" "*-linux-amd64.deb" "*-linux-x86_64.rpm" "*-linux-x64.tar.gz" \
+            "*-linux-arm64.AppImage" "*-linux-arm64.deb" "*-linux-aarch64.rpm" "*-linux-arm64.tar.gz"; do
             if ! compgen -G "release-assets/${pattern}" > /dev/null; then
               echo "Missing expected release asset matching ${pattern}"
               exit 1
