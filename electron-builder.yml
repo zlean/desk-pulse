@@ -1,0 +1,51 @@
+appId: com.deskpulse.app
+productName: DeskPulse
+directories:
+  buildResources: build
+  output: dist
+files:
+  - 'out/**/*'
+  - 'cli/**/*'
+  - 'mcp/**/*'
+  - 'package.json'
+asarUnpack:
+  - 'cli/**/*'
+  - 'mcp/**/*'
+win:
+  icon: build/icon.ico
+  target:
+    - target: nsis
+      arch:
+        - x64
+    - target: portable
+      arch:
+        - x64
+nsis:
+  artifactName: '${productName}-${version}-win-${arch}-setup.${ext}'
+  oneClick: false
+  perMachine: false
+  allowToChangeInstallationDirectory: true
+  createDesktopShortcut: true
+  createStartMenuShortcut: true
+  shortcutName: DeskPulse
+portable:
+  artifactName: '${productName}-${version}-win-${arch}-portable.${ext}'
+mac:
+  icon: build/icon.png
+  target:
+    - target: dmg
+      arch:
+        - arm64
+        - x64
+    - target: zip
+      arch:
+        - arm64
+        - x64
+  category: public.app-category.productivity
+  artifactName: '${productName}-${version}-mac-${arch}.${ext}'
+  hardenedRuntime: true
+  entitlements: build/entitlements.mac.plist
+  entitlementsInherit: build/entitlements.mac.plist
+  extendInfo:
+    NSMicrophoneUsageDescription: DeskPulse 需要访问麦克风以支持语音速记待办与日常记录。
+    NSLocalNetworkUsageDescription: DeskPulse 本地推送网关需要监听内网端口以接收局域网应用通知。

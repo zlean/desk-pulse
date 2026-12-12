@@ -1,0 +1,714 @@
+import { EventEmitter } from 'events'
+import fs from 'fs'
+import path from 'path'
+import crypto from 'crypto'
+import type {
+  AppSettings,
+  CallbackDelivery,
+  CallbackEchoRecord,
+  CreateNoteInput,
+  CreateNotificationInput,
+  CreateTodoInput,
+  CustomModelEntry,
+  CustomPetBlueprint,
+  NoteItem,
+  NotificationInteraction,
+  NotificationItem,
+  NotificationResponsePayload,
+  OverlayPosition,
+  RespondNotificationInput,
+  TodoItem,
+  TodoRepeat,
+  UpdateNoteInput,
+  UpdateTodoInput
+} from '@shared/types'
+import { DEFAULT_AI_CONFIG, DEFAULT_SETTINGS } from '@shared/constants'
+
+interface PersistedData {
+  settings: AppSettings
+  notifications: NotificationItem[]
+  todos: TodoItem[]
+  notes: NoteItem[]
+  customModels: CustomModelEntry[]
+  customBlueprints: CustomPetBlueprint[]
+  seeded?: boolean
+}
+
+const MAX_NOTIFICATIONS = 200
+const MAX_ECHOES = 40
+
+function inferInteraction(raw?: Partial<NotificationInteraction>): NotificationInteraction {
+  const actions = raw?.actions?.filter((a) => a && a.id && a.label)
+  const hasActions = Boolean(actions && actions.length > 0)
+  const hasInput = Boolean(raw?.inputPlaceholder || raw?.inputRequired)
+
+  let type = raw?.type
+  if (!type) {
+    if (hasActions && hasInput) type = 'actions_with_input'
+    else if (hasActions) type = 'single_select'
+    else if (hasInput) type = 'text_input'
+    else type = 'confirm'
+  }
+  // Prevent un-submittable dead-end when caller specifies actions_with_input without any actions
+  if (type === 'actions_with_input' && !hasActions) {
+    type = 'text_input'
+  }
+
+  return {
+    type,
+    actions:
+      actions && actions.length > 0
+        ? actions
+        : type === 'confirm'
+          ? [{ id: 'ack', label: '知道了', style: 'primary' }]
+          : undefined,
+    inputPlaceholder: raw?.inputPlaceholder,
+    inputRequired: raw?.inputRequired ?? false,
+    defaultText: raw?.defaultText,
+    submitLabel: raw?.submitLabel
+  }
+}
+
+export function computeNextRepeatDate(baseIso: string, repeat: TodoRepeat): string | undefined {
+  if (repeat === 'none') return undefined
+  const date = new Date(baseIso)
+  if (Number.isNaN(date.getTime())) return undefined
+
+  const nowMs = Date.now()
+  const next = new Date(date.getTime())
+  const advanceOnce = (): void => {
+    if (repeat === 'daily') {
+      next.setDate(next.getDate() + 1)
+    } else if (repeat === 'weekdays') {
+      do {
+        next.setDate(next.getDate() + 1)
+      } while (next.getDay() === 0 || next.getDay() === 6)
+    } else if (repeat === 'weekly') {
+      next.setDate(next.getDate() + 7)
+    }
+  }
+
+  advanceOnce()
+  // If a repeating todo was overdue by multiple cycles, advance cleanly into the future so it does not immediately re-fire
+  let guard = 0
+  while (next.getTime() <= nowMs && guard < 400) {
+    advanceOnce()
+    guard++
+  }
+  return next.toISOString()
+}
+
+export class DeskPulseStore extends EventEmitter {
+  private readonly dataDir: string
+  private readonly statePath: string
+  private readonly modelsDir: string
+  private data: PersistedData
+  private callbackEchoes: CallbackEchoRecord[] = []
+
+  constructor(dataDir: string) {
+    super()
+    this.dataDir = dataDir
+    this.statePath = path.join(dataDir, 'deskpulse-state.json')
+    this.modelsDir = path.join(dataDir, 'models')
+    fs.mkdirSync(this.dataDir, { recursive: true })
+    fs.mkdirSync(this.modelsDir, { recursive: true })
+    this.data = this.load()
+  }
+
+  getDataDir(): string {
+    return this.dataDir
+  }
+
+  private load(): PersistedData {
+    try {
+      if (fs.existsSync(this.statePath)) {
+        const parsed = JSON.parse(fs.readFileSync(this.statePath, 'utf-8')) as Partial<PersistedData>
+        return {
+          settings: {
+            ...DEFAULT_SETTINGS,
+            ...(parsed.settings ?? {}),
+            ai: {
+              ...DEFAULT_AI_CONFIG,
+              ...(parsed.settings?.ai ?? {})
+            }
+          },
+          notifications: Array.isArray(parsed.notifications) ? parsed.notifications : [],
+          todos: Array.isArray(parsed.todos) ? parsed.todos : [],
+          notes: Array.isArray(parsed.notes) ? parsed.notes : [],
+          customModels: Array.isArray(parsed.customModels) ? parsed.customModels : [],
+          customBlueprints: Array.isArray(parsed.customBlueprints) ? parsed.customBlueprints : [],
+          seeded: parsed.seeded ?? true
+        }
+      }
+    } catch (error) {
+      console.error('[DeskPulseStore] Failed to load state, using defaults:', error)
+    }
+
+    const now = new Date()
+    const inTwoHours = new Date(now.getTime() + 2 * 60 * 60 * 1000)
+    const tomorrowMorning = new Date(now)
+    tomorrowMorning.setDate(tomorrowMorning.getDate() + 1)
+    tomorrowMorning.setHours(9, 30, 0, 0)
+
+    const initial: PersistedData = {
+      settings: {
+        ...DEFAULT_SETTINGS,
+        gatewayToken: this.createToken()
+      },
+      notifications: [],
+      todos: [
+        {
+          id: crypto.randomUUID(),
+          title: '在「接入与调试台」试发一条带回调的强提醒气泡',
+          notes: '支持单选审批、多选、文本回复以及 Webhook 回调验证。',
+          dueAt: inTwoHours.toISOString(),
+          remindAt: inTwoHours.toISOString(),
+          priority: 'medium',
+          repeat: 'none',
+          completed: false,
+          tags: ['入门'],
+          createdAt: now.toISOString(),
+          updatedAt: now.toISOString()
+        },
+        {
+          id: crypto.randomUUID(),
+          title: '将 DeskPulse MCP 接入 Claude / Codex / T3 Code',
+          notes: '复制 MCP 配置 JSON，让 AI Agent 需要你拍板时直接用桌面萌宠弹窗提问。',
+          dueAt: tomorrowMorning.toISOString(),
+          remindAt: tomorrowMorning.toISOString(),
+          priority: 'high',
+          repeat: 'none',
+          completed: false,
+          tags: ['集成'],
+          createdAt: now.toISOString(),
+          updatedAt: now.toISOString()
+        }
+      ],
+      notes: [
+        {
+          id: crypto.randomUUID(),
+          title: '快捷语音与自然语言录入小贴士',
+          content:
+            '随时按下全局快捷键 Alt+Shift+P（或点击萌宠下方的麦克风图标），直接说话或打字，例如：“明天上午 10 点提醒我同步上线清单，顺便记一下产品评审结论”，DeskPulse 会自动拆分为待办强提醒和日常随手记。',
+          category: 'idea',
+          tags: ['效率', 'AI助手'],
+          pinned: true,
+          source: 'manual',
+          createdAt: now.toISOString(),
+          updatedAt: now.toISOString()
+        }
+      ],
+      customModels: [],
+      customBlueprints: [],
+      seeded: true
+    }
+
+    this.saveData(initial)
+    return initial
+  }
+
+  private save(): void {
+    this.saveData(this.data)
+    this.emit('change')
+  }
+
+  private saveData(payload: PersistedData): void {
+    try {
+      const tmpPath = `${this.statePath}.tmp`
+      fs.writeFileSync(tmpPath, JSON.stringify(payload, null, 2), 'utf-8')
+      fs.renameSync(tmpPath, this.statePath)
+    } catch (error) {
+      console.error('[DeskPulseStore] Failed to persist state:', error)
+    }
+  }
+
+  private createToken(): string {
+    return `dp_${crypto.randomBytes(18).toString('hex')}`
+  }
+
+  getSettings(): AppSettings {
+    return {
+      ...this.data.settings,
+      ai: { ...DEFAULT_AI_CONFIG, ...(this.data.settings.ai ?? {}) }
+    }
+  }
+
+  updateSettings(patch: Partial<AppSettings>): AppSettings {
+    const nextAi = patch.ai
+      ? { ...DEFAULT_AI_CONFIG, ...(this.data.settings.ai ?? {}), ...patch.ai }
+      : { ...DEFAULT_AI_CONFIG, ...(this.data.settings.ai ?? {}) }
+    this.data.settings = {
+      ...this.data.settings,
+      ...patch,
+      ai: nextAi
+    }
+    this.save()
+    return this.getSettings()
+  }
+
+  setOverlayPosition(position: OverlayPosition): void {
+    this.data.settings = {
+      ...this.data.settings,
+      overlayPosition: position
+    }
+    this.save()
+  }
+
+  regenerateToken(): AppSettings {
+    this.data.settings = {
+      ...this.data.settings,
+      gatewayToken: this.createToken()
+    }
+    this.save()
+    return this.getSettings()
+  }
+
+  getNotifications(): NotificationItem[] {
+    return this.data.notifications
+  }
+
+  getNotification(id: string): NotificationItem | undefined {
+    return this.data.notifications.find((n) => n.id === id)
+  }
+
+  getPendingNotifications(): NotificationItem[] {
+    return this.data.notifications.filter((n) => n.status === 'pending')
+  }
+
+  createNotification(input: CreateNotificationInput): NotificationItem {
+    const now = new Date()
+    const timeoutSeconds =
+      typeof input.timeoutSeconds === 'number' && input.timeoutSeconds > 0
+        ? Math.min(Math.max(input.timeoutSeconds, 5), 86400)
+        : undefined
+    const expiresAt = timeoutSeconds
+      ? new Date(now.getTime() + timeoutSeconds * 1000).toISOString()
+      : undefined
+
+    const links = Array.isArray(input.links)
+      ? input.links
+          .filter((l) => l && typeof l.url === 'string' && /^https?:\/\//i.test(l.url.trim()))
+          .map((l) => ({
+            label: l.label?.trim().slice(0, 60) || undefined,
+            url: l.url.trim()
+          }))
+          .slice(0, 5)
+      : undefined
+
+    const item: NotificationItem = {
+      id: crypto.randomUUID(),
+      source: (input.source?.trim() || 'External App').slice(0, 60),
+      title: input.title.trim().slice(0, 140),
+      message: input.message.trim().slice(0, 2000),
+      links: links && links.length > 0 ? links : undefined,
+      urgency: input.urgency ?? 'normal',
+      interaction: inferInteraction(input.interaction),
+      callback: input.callback?.url
+        ? {
+            url: input.callback.url.trim(),
+            method: input.callback.method ?? 'POST',
+            headers: input.callback.headers,
+            metadata: input.callback.metadata
+          }
+        : undefined,
+      metadata: input.metadata ?? input.callback?.metadata,
+      todoId: input.todoId,
+      waitMode: input.waitForResponse ? 'sync' : 'async',
+      status: 'pending',
+      createdAt: now.toISOString(),
+      expiresAt,
+      callbackDelivery: {
+        status: input.callback?.url ? 'pending' : 'none',
+        attempts: 0
+      }
+    }
+
+    this.data.notifications.unshift(item)
+    if (this.data.notifications.length > MAX_NOTIFICATIONS) {
+      this.data.notifications = this.data.notifications.slice(0, MAX_NOTIFICATIONS)
+    }
+
+    this.save()
+    this.emit('notification:created', item)
+    return item
+  }
+
+  resolveNotification(
+    id: string,
+    status: NotificationItem['status'],
+    response: NotificationResponsePayload
+  ): NotificationItem | undefined {
+    const item = this.data.notifications.find((n) => n.id === id)
+    if (!item || item.status !== 'pending') return item
+
+    item.status = status
+    item.response = response
+
+    if (item.todoId) {
+      this.applyTodoActionFromNotification(item.todoId, response)
+    }
+
+    this.save()
+    this.emit('notification:resolved', item)
+    return item
+  }
+
+  respondNotification(input: RespondNotificationInput): NotificationItem | undefined {
+    const response: NotificationResponsePayload = {
+      outcome: input.outcome,
+      actionId: input.actionId,
+      selectedIds: input.selectedIds,
+      text: input.text,
+      snoozeMinutes: input.snoozeMinutes,
+      respondedAt: new Date().toISOString()
+    }
+    const status: NotificationItem['status'] =
+      input.outcome === 'dismissed' ? 'dismissed' : 'responded'
+    return this.resolveNotification(input.id, status, response)
+  }
+
+  updateCallbackDelivery(id: string, patch: Partial<CallbackDelivery>): NotificationItem | undefined {
+    const item = this.data.notifications.find((n) => n.id === id)
+    if (!item) return undefined
+    item.callbackDelivery = {
+      ...item.callbackDelivery,
+      ...patch
+    }
+    this.save()
+    return item
+  }
+
+  deleteNotification(id: string): boolean {
+    const before = this.data.notifications.length
+    this.data.notifications = this.data.notifications.filter((n) => n.id !== id)
+    if (this.data.notifications.length !== before) {
+      this.save()
+      return true
+    }
+    return false
+  }
+
+  clearNotifications(onlyResolved = false): void {
+    if (onlyResolved) {
+      this.data.notifications = this.data.notifications.filter((n) => n.status === 'pending')
+    } else {
+      this.data.notifications = []
+    }
+    this.save()
+  }
+
+  private applyTodoActionFromNotification(
+    todoId: string,
+    response: NotificationResponsePayload
+  ): void {
+    const todo = this.data.todos.find((t) => t.id === todoId)
+    if (!todo) return
+
+    const nowIso = new Date().toISOString()
+    if (response.actionId === 'todo_complete') {
+      this.completeTodoInternal(todo, nowIso)
+    } else if (response.outcome === 'snoozed' || response.actionId?.startsWith('snooze_')) {
+      const minutes =
+        response.snoozeMinutes ??
+        (response.actionId ? Number.parseInt(response.actionId.replace('snooze_', ''), 10) : 10)
+      const safeMinutes = Number.isFinite(minutes) && minutes > 0 ? minutes : 10
+      const snoozedIso = new Date(Date.now() + safeMinutes * 60 * 1000).toISOString()
+      todo.remindAt = snoozedIso
+      todo.remindedAt = undefined
+      todo.updatedAt = nowIso
+    }
+  }
+
+  private completeTodoInternal(todo: TodoItem, nowIso: string): void {
+    if (todo.repeat !== 'none' && (todo.dueAt || todo.remindAt)) {
+      const nextIso = computeNextRepeatDate(todo.dueAt ?? todo.remindAt ?? nowIso, todo.repeat)
+      if (nextIso) {
+        todo.dueAt = nextIso
+        todo.remindAt = nextIso
+        todo.remindedAt = undefined
+        todo.completed = false
+        todo.updatedAt = nowIso
+        return
+      }
+    }
+    todo.completed = true
+    todo.completedAt = nowIso
+    todo.updatedAt = nowIso
+  }
+
+  getTodos(): TodoItem[] {
+    return this.data.todos
+  }
+
+  createTodo(input: CreateTodoInput): TodoItem {
+    const nowIso = new Date().toISOString()
+    const dueAt = input.dueAt || undefined
+    const remindAt = input.remindAt || dueAt
+    const item: TodoItem = {
+      id: crypto.randomUUID(),
+      title: input.title.trim().slice(0, 200),
+      notes: input.notes?.trim() || undefined,
+      dueAt,
+      remindAt,
+      priority: input.priority ?? 'medium',
+      repeat: input.repeat ?? 'none',
+      completed: false,
+      tags: Array.isArray(input.tags) ? input.tags.filter(Boolean).slice(0, 6) : [],
+      createdAt: nowIso,
+      updatedAt: nowIso
+    }
+    this.data.todos.unshift(item)
+    this.save()
+    return item
+  }
+
+  updateTodo(input: UpdateTodoInput): TodoItem | undefined {
+    const todo = this.data.todos.find((t) => t.id === input.id)
+    if (!todo) return undefined
+    const nowIso = new Date().toISOString()
+
+    if (typeof input.title === 'string') todo.title = input.title.trim().slice(0, 200)
+    if (input.notes !== undefined) todo.notes = input.notes.trim() || undefined
+    if (input.dueAt !== undefined) {
+      todo.dueAt = input.dueAt ?? undefined
+      if (input.remindAt === undefined) {
+        todo.remindAt = input.dueAt ?? undefined
+        todo.remindedAt = undefined
+      }
+    }
+    if (input.remindAt !== undefined) {
+      todo.remindAt = input.remindAt ?? undefined
+      todo.remindedAt = undefined
+    }
+    if (input.priority !== undefined) todo.priority = input.priority
+    if (input.repeat !== undefined) todo.repeat = input.repeat
+    if (input.tags !== undefined) todo.tags = input.tags.filter(Boolean).slice(0, 6)
+
+    if (input.completed !== undefined) {
+      if (input.completed && !todo.completed) {
+        this.completeTodoInternal(todo, nowIso)
+      } else if (!input.completed) {
+        todo.completed = false
+        todo.completedAt = undefined
+      }
+    }
+
+    todo.updatedAt = nowIso
+    this.save()
+    return todo
+  }
+
+  markTodoReminded(id: string): void {
+    const todo = this.data.todos.find((t) => t.id === id)
+    if (!todo) return
+    todo.remindedAt = new Date().toISOString()
+    this.save()
+  }
+
+  deleteTodo(id: string): boolean {
+    const before = this.data.todos.length
+    this.data.todos = this.data.todos.filter((t) => t.id !== id)
+    if (this.data.todos.length !== before) {
+      this.save()
+      return true
+    }
+    return false
+  }
+
+  getNotes(): NoteItem[] {
+    return this.data.notes
+  }
+
+  createNote(input: CreateNoteInput): NoteItem {
+    const nowIso = new Date().toISOString()
+    const item: NoteItem = {
+      id: crypto.randomUUID(),
+      title: input.title?.trim().slice(0, 120) || undefined,
+      content: input.content.trim().slice(0, 6000),
+      category: input.category ?? 'daily',
+      tags: Array.isArray(input.tags) ? input.tags.filter(Boolean).slice(0, 8) : [],
+      pinned: Boolean(input.pinned),
+      source: input.source ?? 'manual',
+      createdAt: nowIso,
+      updatedAt: nowIso
+    }
+    this.data.notes.unshift(item)
+    this.save()
+    return item
+  }
+
+  updateNote(input: UpdateNoteInput): NoteItem | undefined {
+    const note = this.data.notes.find((n) => n.id === input.id)
+    if (!note) return undefined
+    if (input.title !== undefined) note.title = input.title.trim().slice(0, 120) || undefined
+    if (input.content !== undefined) note.content = input.content.trim().slice(0, 6000)
+    if (input.category !== undefined) note.category = input.category
+    if (input.tags !== undefined) note.tags = input.tags.filter(Boolean).slice(0, 8)
+    if (input.pinned !== undefined) note.pinned = input.pinned
+    note.updatedAt = new Date().toISOString()
+    this.save()
+    return note
+  }
+
+  deleteNote(id: string): boolean {
+    const before = this.data.notes.length
+    this.data.notes = this.data.notes.filter((n) => n.id !== id)
+    if (this.data.notes.length !== before) {
+      this.save()
+      return true
+    }
+    return false
+  }
+
+  getCustomModels(): CustomModelEntry[] {
+    return this.data.customModels.filter((m) => fs.existsSync(m.filePath))
+  }
+
+  saveModelBuffer(
+    buffer: Buffer,
+    meta: { name: string; ext?: string }
+  ): CustomModelEntry {
+    const id = crypto.randomUUID()
+    const ext = meta.ext && meta.ext.startsWith('.') ? meta.ext : '.glb'
+    const fileName = `${id}${ext}`
+    const destPath = path.join(this.modelsDir, fileName)
+    fs.writeFileSync(destPath, buffer)
+
+    const entry: CustomModelEntry = {
+      id,
+      name: meta.name.trim().slice(0, 40) || '自定义 3D 萌宠',
+      filePath: destPath,
+      fileName,
+      addedAt: new Date().toISOString()
+    }
+    this.data.customModels.unshift(entry)
+    this.data.settings = {
+      ...this.data.settings,
+      petPreset: 'custom',
+      customModelId: entry.id,
+      displayMode: this.data.settings.displayMode === 'widget' ? 'pet' : this.data.settings.displayMode
+    }
+    this.save()
+    return entry
+  }
+
+  importCustomModel(sourcePath: string): CustomModelEntry {
+    const ext = path.extname(sourcePath).toLowerCase()
+    if (ext !== '.glb' && ext !== '.gltf') {
+      throw new Error('仅支持 .glb 或 .gltf 格式的 3D 模型文件')
+    }
+    const baseName = path.basename(sourcePath, ext)
+    const buffer = fs.readFileSync(sourcePath)
+    if (ext === '.gltf') {
+      try {
+        const parsed = JSON.parse(buffer.toString('utf-8')) as {
+          buffers?: Array<{ uri?: string }>
+          images?: Array<{ uri?: string }>
+        }
+        const hasExternalDeps = [...(parsed.buffers ?? []), ...(parsed.images ?? [])].some(
+          (entry) => entry?.uri && !entry.uri.startsWith('data:')
+        )
+        if (hasExternalDeps) {
+          throw new Error(
+            '该 .gltf 文件依赖外部 .bin 或贴图资源，无法单文件加载。请导出为自包含的单文件 .glb 格式后再导入。'
+          )
+        }
+      } catch (err) {
+        if (err instanceof Error && err.message.includes('.glb')) throw err
+        throw new Error('无法解析该 .gltf 文件，请确认文件完整或改用 .glb 格式')
+      }
+    }
+    return this.saveModelBuffer(buffer, { name: baseName, ext })
+  }
+
+  getCustomBlueprints(): CustomPetBlueprint[] {
+    return this.data.customBlueprints
+  }
+
+  saveCustomBlueprint(blueprint: CustomPetBlueprint, activate = true): CustomPetBlueprint {
+    const existingIdx = this.data.customBlueprints.findIndex((b) => b.id === blueprint.id)
+    if (existingIdx >= 0) {
+      this.data.customBlueprints[existingIdx] = blueprint
+    } else {
+      this.data.customBlueprints.unshift(blueprint)
+    }
+    if (activate) {
+      this.data.settings = {
+        ...this.data.settings,
+        petPreset: 'blueprint',
+        customBlueprintId: blueprint.id,
+        displayMode:
+          this.data.settings.displayMode === 'widget' ? 'pet' : this.data.settings.displayMode
+      }
+    }
+    this.save()
+    return blueprint
+  }
+
+  deleteCustomBlueprint(id: string): boolean {
+    const before = this.data.customBlueprints.length
+    this.data.customBlueprints = this.data.customBlueprints.filter((b) => b.id !== id)
+    if (this.data.customBlueprints.length !== before) {
+      if (this.data.settings.customBlueprintId === id) {
+        this.data.settings.customBlueprintId = this.data.customBlueprints[0]?.id
+        if (!this.data.settings.customBlueprintId && this.data.settings.petPreset === 'blueprint') {
+          this.data.settings.petPreset = 'mochi'
+        }
+      }
+      this.save()
+      return true
+    }
+    return false
+  }
+
+  deleteCustomModel(id: string): boolean {
+    const target = this.data.customModels.find((m) => m.id === id)
+    if (!target) return false
+    try {
+      if (fs.existsSync(target.filePath)) {
+        fs.unlinkSync(target.filePath)
+      }
+    } catch {
+      // ignore fs cleanup error
+    }
+    this.data.customModels = this.data.customModels.filter((m) => m.id !== id)
+    if (this.data.settings.customModelId === id) {
+      this.data.settings.customModelId = this.data.customModels[0]?.id
+      if (!this.data.settings.customModelId && this.data.settings.petPreset === 'custom') {
+        this.data.settings.petPreset = 'mochi'
+      }
+    }
+    this.save()
+    return true
+  }
+
+  readCustomModelBytes(id: string): Uint8Array | null {
+    const target = this.data.customModels.find((m) => m.id === id)
+    if (!target || !fs.existsSync(target.filePath)) return null
+    const buffer = fs.readFileSync(target.filePath)
+    return new Uint8Array(buffer)
+  }
+
+  getCallbackEchoes(): CallbackEchoRecord[] {
+    return this.callbackEchoes
+  }
+
+  addCallbackEcho(record: Omit<CallbackEchoRecord, 'id' | 'receivedAt'>): CallbackEchoRecord {
+    const full: CallbackEchoRecord = {
+      id: crypto.randomUUID(),
+      receivedAt: new Date().toISOString(),
+      ...record
+    }
+    this.callbackEchoes.unshift(full)
+    if (this.callbackEchoes.length > MAX_ECHOES) {
+      this.callbackEchoes = this.callbackEchoes.slice(0, MAX_ECHOES)
+    }
+    this.emit('change')
+    return full
+  }
+
+  clearCallbackEchoes(): void {
+    this.callbackEchoes = []
+    this.emit('change')
+  }
+}

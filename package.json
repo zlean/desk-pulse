@@ -1,0 +1,51 @@
+{
+  "name": "desk-pulse",
+  "version": "0.2.0",
+  "description": "Cross-platform interactive 3D desktop companion, liquid-glass widget, strong notification gateway (Webhook/Sync/MCP/CLI), and Todo reminder assistant.",
+  "main": "./out/main/index.js",
+  "author": "DeskPulse",
+  "license": "MIT",
+  "bin": {
+    "deskpulse": "./cli/deskpulse.mjs",
+    "deskpulse-mcp": "./mcp/server.mjs"
+  },
+  "scripts": {
+    "dev": "node ./scripts/launch.mjs dev",
+    "build": "npm run typecheck && electron-vite build",
+    "preview": "node ./scripts/launch.mjs preview",
+    "typecheck": "tsc --noEmit -p tsconfig.node.json && tsc --noEmit -p tsconfig.web.json",
+    "icons": "node ./scripts/generate-icons.mjs",
+    "dist:win": "npm run build && electron-builder --win --config electron-builder.yml",
+    "dist:win:dir": "npm run build && electron-builder --win --dir --config electron-builder.yml",
+    "dist:mac": "npm run build && electron-builder --mac --config electron-builder.yml",
+    "cli": "node ./cli/deskpulse.mjs",
+    "mcp": "node ./mcp/server.mjs"
+  },
+  "dependencies": {
+    "@modelcontextprotocol/sdk": "^1.12.1",
+    "@react-three/drei": "^10.0.8",
+    "@react-three/fiber": "^9.1.2",
+    "clsx": "^2.1.1",
+    "framer-motion": "^12.15.0",
+    "lucide-react": "^0.511.0",
+    "tailwind-merge": "^3.3.0",
+    "three": "^0.176.0",
+    "zod": "^3.25.0"
+  },
+  "devDependencies": {
+    "@tailwindcss/vite": "^4.1.7",
+    "@types/node": "^22.15.18",
+    "@types/react": "^19.1.4",
+    "@types/react-dom": "^19.1.5",
+    "@types/three": "^0.176.0",
+    "@vitejs/plugin-react": "^4.5.0",
+    "electron": "^36.3.1",
+    "electron-builder": "^26.0.12",
+    "electron-vite": "^3.1.0",
+    "react": "^19.1.0",
+    "react-dom": "^19.1.0",
+    "tailwindcss": "^4.1.7",
+    "typescript": "^5.8.3",
+    "vite": "^6.3.5"
+  }
+}
