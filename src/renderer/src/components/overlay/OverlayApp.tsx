@@ -249,6 +249,7 @@ export const OverlayApp: React.FC<OverlayAppProps> = ({ snapshot }) => {
                   mood={petMood}
                   urgency={activeNotification?.urgency}
                   pulseTrigger={happyPulse}
+                  globalGaze
                 />
               </div>
             )}

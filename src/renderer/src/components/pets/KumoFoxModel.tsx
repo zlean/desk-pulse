@@ -50,12 +50,14 @@ export const KumoFoxModel: React.FC<PetModelProps> = ({
     }
 
     if (headRef.current) {
-      const targetY = THREE.MathUtils.clamp(pointerRef.current.x * 0.42, -0.42, 0.42)
-      const targetX = THREE.MathUtils.clamp(-pointerRef.current.y * 0.22, -0.22, 0.24)
-      const swayZ = mood === 'alert' ? Math.sin(t * 7) * 0.09 : Math.sin(t * 1.4) * 0.035
-      headRef.current.rotation.y = THREE.MathUtils.lerp(headRef.current.rotation.y, targetY, dt * 6)
-      headRef.current.rotation.x = THREE.MathUtils.lerp(headRef.current.rotation.x, targetX, dt * 6)
-      headRef.current.rotation.z = THREE.MathUtils.lerp(headRef.current.rotation.z, swayZ, dt * 5)
+      headRef.current.rotation.order = 'YXZ'
+      const targetY = THREE.MathUtils.clamp(pointerRef.current.x * 0.54, -0.56, 0.56)
+      const targetX = THREE.MathUtils.clamp(pointerRef.current.y * 0.4, -0.42, 0.38)
+      const gazeRoll = THREE.MathUtils.clamp(-pointerRef.current.x * 0.08, -0.09, 0.09)
+      const swayZ = mood === 'alert' ? Math.sin(t * 7) * 0.09 : Math.sin(t * 1.4) * 0.03
+      headRef.current.rotation.y = THREE.MathUtils.lerp(headRef.current.rotation.y, targetY, dt * 7.5)
+      headRef.current.rotation.x = THREE.MathUtils.lerp(headRef.current.rotation.x, targetX, dt * 7.5)
+      headRef.current.rotation.z = THREE.MathUtils.lerp(headRef.current.rotation.z, gazeRoll + swayZ, dt * 6)
     }
 
     if (tailRef.current) {

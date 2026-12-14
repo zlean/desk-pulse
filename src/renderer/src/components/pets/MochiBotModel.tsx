@@ -70,16 +70,25 @@ export const MochiBotModel: React.FC<PetModelProps> = ({
 
       const squash = 1 + Math.sin(bounceVelRef.current * Math.PI) * 0.08
       rootRef.current.scale.set(1 / Math.sqrt(squash), squash, 1 / Math.sqrt(squash))
+
+      // Subtle whole-body lean toward global cursor direction
+      rootRef.current.rotation.order = 'YXZ'
+      const bodyY = THREE.MathUtils.clamp(pointerRef.current.x * 0.14, -0.15, 0.15)
+      const bodyX = THREE.MathUtils.clamp(pointerRef.current.y * 0.09, -0.1, 0.1)
+      rootRef.current.rotation.y = THREE.MathUtils.lerp(rootRef.current.rotation.y, bodyY, dt * 4.5)
+      rootRef.current.rotation.x = THREE.MathUtils.lerp(rootRef.current.rotation.x, bodyX, dt * 4.5)
     }
 
-    // Smooth mouse-tracking head gaze
+    // Smooth omnidirectional 360-degree mouse-tracking head gaze (YXZ gimbal order)
     if (headRef.current) {
-      const targetRotY = THREE.MathUtils.clamp(pointerRef.current.x * 0.42, -0.45, 0.45)
-      const targetRotX = THREE.MathUtils.clamp(-pointerRef.current.y * 0.25, -0.25, 0.28)
-      const excitedTilt = mood === 'alert' ? Math.sin(t * 6.0) * 0.08 : Math.sin(t * 1.1) * 0.03
-      headRef.current.rotation.y = THREE.MathUtils.lerp(headRef.current.rotation.y, targetRotY, dt * 6)
-      headRef.current.rotation.x = THREE.MathUtils.lerp(headRef.current.rotation.x, targetRotX, dt * 6)
-      headRef.current.rotation.z = THREE.MathUtils.lerp(headRef.current.rotation.z, excitedTilt, dt * 5)
+      headRef.current.rotation.order = 'YXZ'
+      const targetRotY = THREE.MathUtils.clamp(pointerRef.current.x * 0.56, -0.58, 0.58)
+      const targetRotX = THREE.MathUtils.clamp(pointerRef.current.y * 0.42, -0.44, 0.40)
+      const gazeRoll = THREE.MathUtils.clamp(-pointerRef.current.x * 0.09, -0.1, 0.1)
+      const excitedTilt = mood === 'alert' ? Math.sin(t * 6.0) * 0.08 : Math.sin(t * 1.1) * 0.025
+      headRef.current.rotation.y = THREE.MathUtils.lerp(headRef.current.rotation.y, targetRotY, dt * 7.5)
+      headRef.current.rotation.x = THREE.MathUtils.lerp(headRef.current.rotation.x, targetRotX, dt * 7.5)
+      headRef.current.rotation.z = THREE.MathUtils.lerp(headRef.current.rotation.z, gazeRoll + excitedTilt, dt * 6)
     }
 
     // Floating halo slow orbit
@@ -113,6 +122,14 @@ export const MochiBotModel: React.FC<PetModelProps> = ({
     if (leftEyeRef.current && rightEyeRef.current) {
       leftEyeRef.current.scale.y = THREE.MathUtils.lerp(leftEyeRef.current.scale.y, eyeScaleY, dt * 24)
       rightEyeRef.current.scale.y = THREE.MathUtils.lerp(rightEyeRef.current.scale.y, eyeScaleY, dt * 24)
+
+      // Subtle LED eye shift inside visor following 360-degree gaze
+      const eyeOffX = THREE.MathUtils.clamp(pointerRef.current.x * 0.075, -0.075, 0.075)
+      const eyeOffY = THREE.MathUtils.clamp(-pointerRef.current.y * 0.06, -0.06, 0.06)
+      leftEyeRef.current.position.x = THREE.MathUtils.lerp(leftEyeRef.current.position.x, -0.2 + eyeOffX, dt * 10)
+      rightEyeRef.current.position.x = THREE.MathUtils.lerp(rightEyeRef.current.position.x, 0.2 + eyeOffX, dt * 10)
+      leftEyeRef.current.position.y = THREE.MathUtils.lerp(leftEyeRef.current.position.y, 0.02 + eyeOffY, dt * 10)
+      rightEyeRef.current.position.y = THREE.MathUtils.lerp(rightEyeRef.current.position.y, 0.02 + eyeOffY, dt * 10)
     }
 
     // Alert pulsing ring

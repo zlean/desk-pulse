@@ -23,6 +23,7 @@ export interface DeskPulseBridge {
   getState: () => Promise<AppStateSnapshot>
   onStateUpdated: (listener: (snapshot: AppStateSnapshot) => void) => () => void
   onDashboardNavigate: (listener: (tab: DashboardTab) => void) => () => void
+  onPetCursorGaze: (listener: (gaze: { x: number; y: number }) => void) => () => void
   updateSettings: (patch: Partial<AppSettings>) => Promise<AppStateSnapshot>
   regenerateToken: () => Promise<AppStateSnapshot>
   createNotification: (input: CreateNotificationInput) => Promise<NotificationItem>
@@ -113,6 +114,7 @@ export function getBridge(): DeskPulseBridge {
     getState: async () => fallbackState,
     onStateUpdated: () => () => undefined,
     onDashboardNavigate: () => () => undefined,
+    onPetCursorGaze: () => () => undefined,
     updateSettings: async (patch) => {
       fallbackState.settings = { ...fallbackState.settings, ...patch }
       return fallbackState

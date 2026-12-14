@@ -24,6 +24,7 @@ export interface DeskPulseBridge {
   getState: () => Promise<AppStateSnapshot>
   onStateUpdated: (listener: (snapshot: AppStateSnapshot) => void) => () => void
   onDashboardNavigate: (listener: (tab: DashboardTab) => void) => () => void
+  onPetCursorGaze: (listener: (gaze: { x: number; y: number }) => void) => () => void
   updateSettings: (patch: Partial<AppSettings>) => Promise<AppStateSnapshot>
   regenerateToken: () => Promise<AppStateSnapshot>
   createNotification: (input: CreateNotificationInput) => Promise<NotificationItem>
@@ -94,6 +95,12 @@ const api: DeskPulseBridge = {
     const handler = (_event: Electron.IpcRendererEvent, tab: DashboardTab) => listener(tab)
     ipcRenderer.on(IPC_CHANNELS.DASHBOARD_NAVIGATE, handler)
     return () => ipcRenderer.removeListener(IPC_CHANNELS.DASHBOARD_NAVIGATE, handler)
+  },
+  onPetCursorGaze: (listener) => {
+    const handler = (_event: Electron.IpcRendererEvent, gaze: { x: number; y: number }) =>
+      listener(gaze)
+    ipcRenderer.on(IPC_CHANNELS.PET_CURSOR_GAZE, handler)
+    return () => ipcRenderer.removeListener(IPC_CHANNELS.PET_CURSOR_GAZE, handler)
   },
   updateSettings: (patch) => ipcRenderer.invoke(IPC_CHANNELS.UPDATE_SETTINGS, patch),
   regenerateToken: () => ipcRenderer.invoke(IPC_CHANNELS.REGENERATE_TOKEN),

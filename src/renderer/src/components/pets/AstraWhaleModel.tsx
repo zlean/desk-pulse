@@ -49,11 +49,17 @@ export const AstraWhaleModel: React.FC<PetModelProps> = ({
     }
 
     if (bodyRef.current) {
-      const targetY = THREE.MathUtils.clamp(pointerRef.current.x * 0.45, -0.45, 0.45)
-      const targetX = THREE.MathUtils.clamp(-pointerRef.current.y * 0.26, -0.26, 0.28)
-      bodyRef.current.rotation.y = THREE.MathUtils.lerp(bodyRef.current.rotation.y, targetY, dt * 5.5)
-      bodyRef.current.rotation.x = THREE.MathUtils.lerp(bodyRef.current.rotation.x, targetX, dt * 5.5)
-      bodyRef.current.rotation.z = Math.sin(t * 1.6) * 0.06
+      bodyRef.current.rotation.order = 'YXZ'
+      const targetY = THREE.MathUtils.clamp(pointerRef.current.x * 0.56, -0.58, 0.58)
+      const targetX = THREE.MathUtils.clamp(pointerRef.current.y * 0.42, -0.44, 0.4)
+      const gazeRoll = THREE.MathUtils.clamp(-pointerRef.current.x * 0.09, -0.1, 0.1)
+      bodyRef.current.rotation.y = THREE.MathUtils.lerp(bodyRef.current.rotation.y, targetY, dt * 6.5)
+      bodyRef.current.rotation.x = THREE.MathUtils.lerp(bodyRef.current.rotation.x, targetX, dt * 6.5)
+      bodyRef.current.rotation.z = THREE.MathUtils.lerp(
+        bodyRef.current.rotation.z,
+        gazeRoll + Math.sin(t * 1.6) * 0.05,
+        dt * 5.5
+      )
     }
 
     if (leftFinRef.current && rightFinRef.current) {

@@ -25,6 +25,8 @@ export class WindowManager {
   private dashboardWin: BrowserWindow | null = null
 
   private ghostHideTimer: NodeJS.Timeout | null = null
+  private gazeTimer: NodeJS.Timeout | null = null
+  private lastGaze = { x: Number.NaN, y: Number.NaN }
   private isQuitting = false
   private bubbleCollapsed = false
   private capturePinned = false
@@ -60,6 +62,59 @@ export class WindowManager {
   detachScreenListeners(): void {
     screen.removeListener('display-metrics-changed', this.onDisplayMetricsChanged)
     screen.removeListener('display-removed', this.onDisplayMetricsChanged)
+    this.stopGazeTracking()
+  }
+
+  private startGazeTracking(): void {
+    if (this.gazeTimer || this.isQuitting) return
+    this.gazeTimer = setInterval(() => {
+      if (!this.petWin || this.petWin.isDestroyed() || !this.petWin.isVisible()) {
+        this.stopGazeTracking()
+        return
+      }
+      if (this.store.getSettings().displayMode === 'widget') {
+        this.stopGazeTracking()
+        return
+      }
+      try {
+        const cursor = screen.getCursorScreenPoint()
+        const b = this.petWin.getBounds()
+        const cx = b.x + b.width / 2
+        const cy = b.y + b.height * 0.44
+        const nx = Math.round(Math.tanh((cursor.x - cx) / 360) * 1000) / 1000
+        const ny = Math.round(Math.tanh((cursor.y - cy) / 260) * 1000) / 1000
+        if (
+          Number.isNaN(this.lastGaze.x) ||
+          Math.abs(nx - this.lastGaze.x) >= 0.004 ||
+          Math.abs(ny - this.lastGaze.y) >= 0.004
+        ) {
+          this.lastGaze = { x: nx, y: ny }
+          if (!this.petWin.webContents.isDestroyed()) {
+            this.petWin.webContents.send(IPC_CHANNELS.PET_CURSOR_GAZE, { x: nx, y: ny })
+          }
+        }
+      } catch {}
+    }, 40)
+  }
+
+  private stopGazeTracking(): void {
+    if (this.gazeTimer) {
+      clearInterval(this.gazeTimer)
+      this.gazeTimer = null
+    }
+    this.lastGaze = { x: Number.NaN, y: Number.NaN }
+  }
+
+  private syncGazeTracking(): void {
+    const shouldTrack = Boolean(
+      !this.isQuitting &&
+        this.petWin &&
+        !this.petWin.isDestroyed() &&
+        this.petWin.isVisible() &&
+        this.store.getSettings().displayMode !== 'widget'
+    )
+    if (shouldTrack) this.startGazeTracking()
+    else this.stopGazeTracking()
   }
 
   setQuitting(flag: boolean): void {
@@ -208,7 +263,16 @@ export class WindowManager {
       this.syncOverlayVisibility()
     })
 
+    win.on('show', () => {
+      this.syncGazeTracking()
+    })
+
+    win.on('hide', () => {
+      this.stopGazeTracking()
+    })
+
     win.on('closed', () => {
+      this.stopGazeTracking()
       this.petWin = null
     })
 
@@ -418,6 +482,8 @@ export class WindowManager {
         this.bubbleWin.hide()
       }
     }
+
+    this.syncGazeTracking()
   }
 
   ensurePetInBounds(): void {

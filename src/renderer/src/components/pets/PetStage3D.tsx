@@ -9,6 +9,7 @@ import type {
   PetPresetId
 } from '@shared/types'
 import { ACCENT_TOKENS } from '@shared/constants'
+import { getBridge } from '@renderer/lib/ipc'
 import { MochiBotModel } from './MochiBotModel'
 import { KumoFoxModel } from './KumoFoxModel'
 import { AstraWhaleModel } from './AstraWhaleModel'
@@ -24,6 +25,7 @@ interface PetStage3DProps {
   urgency?: NotificationUrgency
   pulseTrigger?: number
   interactiveOrbit?: boolean
+  globalGaze?: boolean
   onModelError?: (message: string | null) => void
   className?: string
 }
@@ -62,6 +64,7 @@ export const PetStage3D: React.FC<PetStage3DProps> = ({
   urgency,
   pulseTrigger = 0,
   interactiveOrbit = false,
+  globalGaze = false,
   onModelError,
   className = 'h-full w-full'
 }) => {
@@ -70,6 +73,15 @@ export const PetStage3D: React.FC<PetStage3DProps> = ({
   const palette = ACCENT_TOKENS[accent] ?? ACCENT_TOKENS.iris
 
   useEffect(() => {
+    if (globalGaze) {
+      const unsub = getBridge().onPetCursorGaze((gaze) => {
+        pointerRef.current = {
+          x: THREE.MathUtils.clamp(gaze.x, -1, 1),
+          y: THREE.MathUtils.clamp(gaze.y, -1, 1)
+        }
+      })
+      return unsub
+    }
     const onMove = (e: PointerEvent): void => {
       const rect = containerRef.current?.getBoundingClientRect()
       if (!rect || rect.width === 0 || rect.height === 0) return
@@ -81,7 +93,7 @@ export const PetStage3D: React.FC<PetStage3DProps> = ({
     }
     window.addEventListener('pointermove', onMove, { passive: true })
     return () => window.removeEventListener('pointermove', onMove)
-  }, [])
+  }, [globalGaze])
 
   const commonProps = {
     mood,

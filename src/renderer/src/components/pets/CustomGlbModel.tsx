@@ -102,10 +102,13 @@ export const CustomGlbModel: React.FC<CustomGlbModelProps> = ({
       const amp = mood === 'alert' ? 0.12 : 0.065
       rootRef.current.position.y =
         Math.sin(t * speed) * amp + Math.sin(bounceRef.current * Math.PI) * 0.2
-      const targetY = THREE.MathUtils.clamp(pointerRef.current.x * 0.45, -0.45, 0.45)
-      const targetX = THREE.MathUtils.clamp(-pointerRef.current.y * 0.22, -0.22, 0.24)
-      rootRef.current.rotation.y = THREE.MathUtils.lerp(rootRef.current.rotation.y, targetY, dt * 5)
-      rootRef.current.rotation.x = THREE.MathUtils.lerp(rootRef.current.rotation.x, targetX, dt * 5)
+      rootRef.current.rotation.order = 'YXZ'
+      const targetY = THREE.MathUtils.clamp(pointerRef.current.x * 0.54, -0.56, 0.56)
+      const targetX = THREE.MathUtils.clamp(pointerRef.current.y * 0.38, -0.4, 0.36)
+      const gazeRoll = THREE.MathUtils.clamp(-pointerRef.current.x * 0.07, -0.08, 0.08)
+      rootRef.current.rotation.y = THREE.MathUtils.lerp(rootRef.current.rotation.y, targetY, dt * 6.5)
+      rootRef.current.rotation.x = THREE.MathUtils.lerp(rootRef.current.rotation.x, targetX, dt * 6.5)
+      rootRef.current.rotation.z = THREE.MathUtils.lerp(rootRef.current.rotation.z, gazeRoll, dt * 5.5)
     }
 
     if (alertRingRef.current) {

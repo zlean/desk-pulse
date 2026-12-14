@@ -1,6 +1,6 @@
 import type { AccentPalette, AiConfig, AppSettings, NoteCategory, PetPresetId, WidgetPresetId } from './types'
 
-export const APP_VERSION = '0.2.0'
+export const APP_VERSION = '0.2.1'
 export const DEFAULT_GATEWAY_PORT = 47890
 export const OVERLAY_LAYOUT_VERSION = 2
 
@@ -203,5 +203,6 @@ export const IPC_CHANNELS = {
   OPEN_DATA_DIR: 'deskpulse:open-data-dir',
   OPEN_EXTERNAL: 'deskpulse:open-external',
   TRIGGER_TEST_NOTIFICATION: 'deskpulse:trigger-test-notification',
-  CHANNELS_RECONNECT: 'deskpulse:channels-reconnect'
+  CHANNELS_RECONNECT: 'deskpulse:channels-reconnect',
+  PET_CURSOR_GAZE: 'deskpulse:pet-cursor-gaze'
 } as const
