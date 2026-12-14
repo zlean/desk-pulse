@@ -31,6 +31,8 @@ export const DEFAULT_SETTINGS: AppSettings = {
   globalShortcut: 'Alt+Shift+P',
   overlayLayoutVersion: OVERLAY_LAYOUT_VERSION,
   ai: DEFAULT_AI_CONFIG,
+  pythonPath: '',
+  scriptDefaultTimeoutSeconds: 60,
   deviceId: '',
   remoteChannels: []
 }
@@ -169,6 +171,13 @@ export const IPC_CHANNELS = {
   CREATE_TODO: 'deskpulse:create-todo',
   UPDATE_TODO: 'deskpulse:update-todo',
   DELETE_TODO: 'deskpulse:delete-todo',
+  TRIGGER_TODO: 'deskpulse:trigger-todo',
+  CANCEL_SCRIPT_RUN: 'deskpulse:cancel-script-run',
+  CLEAR_SCRIPT_RUNS: 'deskpulse:clear-script-runs',
+  DETECT_PYTHON: 'deskpulse:detect-python',
+  PICK_PYTHON_FILE: 'deskpulse:pick-python-file',
+  PICK_PYTHON_INTERPRETER: 'deskpulse:pick-python-interpreter',
+  PICK_DIRECTORY: 'deskpulse:pick-directory',
   CREATE_NOTE: 'deskpulse:create-note',
   UPDATE_NOTE: 'deskpulse:update-note',
   DELETE_NOTE: 'deskpulse:delete-note',

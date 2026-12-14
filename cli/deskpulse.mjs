@@ -16,7 +16,10 @@ DeskPulse CLI — 桌面强提醒与交互网关命令行工具
   deskpulse status [--url <url>]
   deskpulse notify --title <标题> --message <内容> [选项]
   deskpulse todo list [--all]
-  deskpulse todo add <标题> [--in 15m|2h] [--at "2026-12-12 18:30"] [--priority low|medium|high] [--notes <备注>]
+  deskpulse todo add <标题> [--in 15m|2h] [--at "2026-12-12 18:30"] [--priority low|medium|high] [--repeat none|hourly|daily|weekdays|weekly|interval|cron] [--interval <分钟>] [--cron "<5段表达式>"] [--notes <备注>]
+                            [--python-file <脚本.py> | --python-code <内联代码>] [--python-args <参数>] [--python-cwd <目录>] [--python-bin <解释器>] [--trigger-mode notify_and_run|run_then_notify|script_only] [--script-timeout <秒>]
+  deskpulse todo run <任务ID> [--script-only] [--wait]
+  deskpulse script-runs [--todo-id <任务ID>] [--limit <条数>]
   deskpulse note list [--q <关键词>]
   deskpulse note add <内容> [--title <标题>] [--category daily|idea|meeting|memo|link] [--tags "标签1,标签2"]
 
@@ -243,6 +246,28 @@ async function main() {
         dueAt = parsed.toISOString()
       }
 
+      let script
+      if (typeof flags['python-file'] === 'string' || typeof flags['python-code'] === 'string') {
+        const isInline = typeof flags['python-code'] === 'string' && !flags['python-file']
+        script = {
+          enabled: true,
+          mode: isInline ? 'inline' : 'file',
+          scriptPath: typeof flags['python-file'] === 'string' ? flags['python-file'] : undefined,
+          inlineCode: typeof flags['python-code'] === 'string' ? flags['python-code'] : undefined,
+          args: typeof flags['python-args'] === 'string' ? flags['python-args'] : undefined,
+          cwd: typeof flags['python-cwd'] === 'string' ? flags['python-cwd'] : undefined,
+          pythonPath: typeof flags['python-bin'] === 'string' ? flags['python-bin'] : undefined,
+          triggerMode:
+            typeof flags['trigger-mode'] === 'string' ? flags['trigger-mode'] : 'notify_and_run',
+          timeoutSeconds:
+            typeof flags['script-timeout'] === 'string'
+              ? Number.parseInt(flags['script-timeout'], 10)
+              : undefined,
+          notifyOnFailure: flags['no-failure-notify'] ? false : true,
+          notifyOnComplete: Boolean(flags['notify-on-complete'])
+        }
+      }
+
       const data = await apiRequest(baseUrl, token, '/api/v1/todos', {
         method: 'POST',
         body: JSON.stringify({
@@ -251,12 +276,44 @@ async function main() {
           dueAt,
           remindAt: dueAt,
           priority: typeof flags.priority === 'string' ? flags.priority : 'medium',
-          repeat: typeof flags.repeat === 'string' ? flags.repeat : 'none'
+          repeat: typeof flags.repeat === 'string' ? flags.repeat : 'none',
+          repeatIntervalMinutes:
+            typeof flags.interval === 'string' ? Number.parseInt(flags.interval, 10) : undefined,
+          cronExpression: typeof flags.cron === 'string' ? flags.cron : undefined,
+          script
         })
       })
       console.log(JSON.stringify(data, null, 2))
       return
     }
+
+    if (sub === 'run') {
+      const todoId = positionals[2] || flags.id
+      if (typeof todoId !== 'string' || !todoId) {
+        console.error('错误：todo run 需要提供任务 ID')
+        process.exitCode = 1
+        return
+      }
+      const data = await apiRequest(baseUrl, token, `/api/v1/todos/${encodeURIComponent(todoId)}/run`, {
+        method: 'POST',
+        body: JSON.stringify({
+          mode: flags['script-only'] ? 'script_only' : 'full',
+          wait: Boolean(flags.wait)
+        })
+      })
+      console.log(JSON.stringify(data, null, 2))
+      return
+    }
+  }
+
+  if (cmd === 'script-runs') {
+    const params = new URLSearchParams()
+    if (typeof flags['todo-id'] === 'string') params.set('todoId', flags['todo-id'])
+    if (typeof flags.limit === 'string') params.set('limit', flags.limit)
+    const qs = params.toString() ? `?${params.toString()}` : ''
+    const data = await apiRequest(baseUrl, token, `/api/v1/script-runs${qs}`)
+    console.log(JSON.stringify(data, null, 2))
+    return
   }
 
   if (cmd === 'note') {

@@ -430,8 +430,9 @@ node cli/deskpulse.mjs notify${cliExtra} --source "ShellBot" --title "数据备�
 # 2. 同步等待用户在桌宠上拍板（输出 JSON，适合脚本/Agent 串联）
 node cli/deskpulse.mjs notify${cliExtra} --title "确认发布 v2.5?" --message "点击选择后脚本将继续执行" --actions "yes:发布:primary,no:取消:danger" --input --wait
 
-# 3. 命令行快速添加定时待办 & 日常笔记
+# 3. 命令行快速添加定时待办 & 联动 Python 脚本定时任务
 node cli/deskpulse.mjs todo add${cliExtra} "下午核对灰度指标" --in 30m --priority high
+node cli/deskpulse.mjs todo add${cliExtra} "每日巡检脚本" --repeat cron --cron "0 9 * * 1-5" --python-file "/path/to/check.py" --trigger-mode notify_and_run
 node cli/deskpulse.mjs note add${cliExtra} "会议纪要：接口已联调通过" --category meeting --tags "项目,纪要"`
   }
 

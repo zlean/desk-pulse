@@ -7,7 +7,9 @@ import {
   ChevronLeft,
   ChevronRight,
   Clock,
+  Loader2,
   Send,
+  Terminal,
   Webhook,
   X,
   Zap
@@ -16,7 +18,8 @@ import type {
   AccentPalette,
   NotificationAction,
   NotificationItem,
-  RespondNotificationInput
+  RespondNotificationInput,
+  ScriptRunRecord
 } from '@shared/types'
 import { ACCENT_TOKENS } from '@shared/constants'
 import { formatRelativeTime } from '@renderer/lib/time'
@@ -24,6 +27,7 @@ import { RichMessage } from '@renderer/components/common/RichMessage'
 
 interface NotificationBubbleProps {
   item: NotificationItem
+  scriptRun?: ScriptRunRecord
   index: number
   total: number
   accent: AccentPalette
@@ -48,6 +52,7 @@ function getActionButtonClass(style: NotificationAction['style']): string {
 
 export const NotificationBubble: React.FC<NotificationBubbleProps> = ({
   item,
+  scriptRun,
   index,
   total,
   accent,
@@ -501,12 +506,49 @@ export const NotificationBubble: React.FC<NotificationBubbleProps> = ({
           )}
 
         {/* Subtle Integration Footer */}
-        {(item.waitMode === 'sync' || callbackHost || item.todoId) && (
+        {(item.waitMode === 'sync' || callbackHost || item.todoId || scriptRun) && (
           <div
-            className="mt-3 flex items-center justify-between border-t pt-2 text-[10.5px]"
+            className="mt-3 flex flex-wrap items-center justify-between gap-2 border-t pt-2 text-[10.5px]"
             style={{ borderColor: 'var(--dp-border)', color: 'var(--dp-text-muted)' }}
           >
-            {item.waitMode === 'sync' ? (
+            {scriptRun ? (
+              <span
+                className="inline-flex max-w-full items-center gap-1.5 truncate font-medium"
+                style={{
+                  color:
+                    scriptRun.status === 'running'
+                      ? '#38BDF8'
+                      : scriptRun.status === 'success'
+                        ? '#34D399'
+                        : scriptRun.status === 'cancelled'
+                          ? 'var(--dp-text-muted)'
+                          : '#FB7185'
+                }}
+              >
+                {scriptRun.status === 'running' ? (
+                  <Loader2 className="h-3 w-3 shrink-0 animate-spin" />
+                ) : (
+                  <Terminal className="h-3 w-3 shrink-0" />
+                )}
+                <span className="truncate">
+                  {scriptRun.status === 'running'
+                    ? `Python 脚本运行中 · ${scriptRun.scriptLabel}`
+                    : scriptRun.status === 'success'
+                      ? `脚本执行成功 (${
+                          typeof scriptRun.durationMs === 'number'
+                            ? scriptRun.durationMs < 1000
+                              ? `${scriptRun.durationMs}ms`
+                              : `${(scriptRun.durationMs / 1000).toFixed(1)}s`
+                            : '完成'
+                        })`
+                      : scriptRun.status === 'timeout'
+                        ? `脚本执行超时 · ${scriptRun.scriptLabel}`
+                        : scriptRun.status === 'cancelled'
+                          ? `脚本已停止 · ${scriptRun.scriptLabel}`
+                          : `脚本执行失败 (exit ${scriptRun.exitCode ?? 'err'})`}
+                </span>
+              </span>
+            ) : item.waitMode === 'sync' ? (
               <span className="inline-flex items-center gap-1">
                 <Clock className="h-3 w-3" style={{ color: palette.secondary }} />
                 发起方正在同步等待你的回复

@@ -11,10 +11,11 @@ import {
   Loader2,
   RefreshCw,
   Shield,
+  Terminal,
   Volume2,
   XCircle
 } from 'lucide-react'
-import type { AiConfig, AppStateSnapshot, ThemeMode } from '@shared/types'
+import type { AiConfig, AppStateSnapshot, PythonEnvInfo, ThemeMode } from '@shared/types'
 import { ACCENT_TOKENS } from '@shared/constants'
 import { getBridge } from '@renderer/lib/ipc'
 import { playNotificationChime } from '@renderer/lib/sound'
@@ -76,6 +77,15 @@ export const SettingsView: React.FC<SettingsViewProps> = ({ snapshot }) => {
   const [showToken, setShowToken] = useState(false)
   const [copiedToken, setCopiedToken] = useState(false)
 
+  // Python runtime settings
+  const [pythonPathDraft, setPythonPathDraft] = useState(settings.pythonPath ?? '')
+  const [scriptTimeoutDraft, setScriptTimeoutDraft] = useState(
+    String(settings.scriptDefaultTimeoutSeconds ?? 60)
+  )
+  const [pythonSaved, setPythonSaved] = useState(false)
+  const [detectingPython, setDetectingPython] = useState(false)
+  const [pythonInfo, setPythonInfo] = useState<PythonEnvInfo | null>(null)
+
   // AI Configuration draft state (only syncs when persisted AI config actually changes, never wiped by unrelated broadcasts!)
   const [aiDraft, setAiDraft] = useState<AiConfig>(settings.ai)
   const lastSyncedAiJsonRef = useRef<string>(JSON.stringify(settings.ai))
@@ -105,6 +115,14 @@ export const SettingsView: React.FC<SettingsViewProps> = ({ snapshot }) => {
   useEffect(() => {
     setShortcutDraft(settings.globalShortcut)
   }, [settings.globalShortcut])
+
+  useEffect(() => {
+    setPythonPathDraft(settings.pythonPath ?? '')
+  }, [settings.pythonPath])
+
+  useEffect(() => {
+    setScriptTimeoutDraft(String(settings.scriptDefaultTimeoutSeconds ?? 60))
+  }, [settings.scriptDefaultTimeoutSeconds])
 
   const bridge = useMemo(() => getBridge(), [])
   const palette = ACCENT_TOKENS[settings.accent] ?? ACCENT_TOKENS.iris
@@ -168,6 +186,31 @@ export const SettingsView: React.FC<SettingsViewProps> = ({ snapshot }) => {
     } finally {
       setTestingLlm(false)
     }
+  }
+
+  const handleDetectPython = async (): Promise<void> => {
+    setDetectingPython(true)
+    try {
+      const info = await bridge.detectPython(pythonPathDraft.trim() || undefined)
+      setPythonInfo(info)
+    } finally {
+      setDetectingPython(false)
+    }
+  }
+
+  const savePythonSettings = async (): Promise<void> => {
+    const parsedTimeout = Number.parseInt(scriptTimeoutDraft.trim(), 10)
+    const safeTimeout =
+      Number.isFinite(parsedTimeout) && parsedTimeout >= 5 && parsedTimeout <= 3600
+        ? parsedTimeout
+        : 60
+    await bridge.updateSettings({
+      pythonPath: pythonPathDraft.trim(),
+      scriptDefaultTimeoutSeconds: safeTimeout
+    })
+    setScriptTimeoutDraft(String(safeTimeout))
+    setPythonSaved(true)
+    setTimeout(() => setPythonSaved(false), 1800)
   }
 
   return (
@@ -363,6 +406,128 @@ export const SettingsView: React.FC<SettingsViewProps> = ({ snapshot }) => {
             >
               {savedAiToast ? <Check className="h-3.5 w-3.5" /> : null}
               {savedAiToast ? '已保存 AI 配置' : '保存 AI 配置'}
+            </button>
+          </div>
+        </div>
+      </div>
+
+      {/* Python Script Runtime Settings */}
+      <div className="dp-glass-card rounded-3xl p-5 space-y-4">
+        <div className="flex flex-wrap items-center justify-between gap-2">
+          <div className="flex items-center gap-2">
+            <Terminal className="h-4 w-4" style={{ color: '#34D399' }} />
+            <h2 className="text-sm font-semibold" style={{ color: 'var(--dp-text-primary)' }}>
+              Python 定时脚本运行环境
+            </h2>
+          </div>
+          <span className="text-[11px]" style={{ color: 'var(--dp-text-muted)' }}>
+            用于定时任务联动执行本地 .py 文件或内联 Python 代码
+          </span>
+        </div>
+
+        <div className="grid grid-cols-1 gap-3.5 md:grid-cols-12">
+          <div className="md:col-span-9">
+            <label className="mb-1 block text-[11px]" style={{ color: 'var(--dp-text-muted)' }}>
+              默认 Python 解释器路径（留空自动探测系统 python3 / python，也可指定 venv/conda 路径）
+            </label>
+            <div className="flex gap-2">
+              <input
+                value={pythonPathDraft}
+                onChange={(e) => setPythonPathDraft(e.target.value)}
+                placeholder="留空自动探测，例如：/opt/homebrew/bin/python3 或 ~/.venv/bin/python"
+                className="flex-1 rounded-xl border px-3 py-2 font-mono text-xs outline-none"
+                style={{
+                  borderColor: 'var(--dp-border-strong)',
+                  background: 'var(--dp-bg-input)',
+                  color: 'var(--dp-text-primary)'
+                }}
+              />
+              <button
+                type="button"
+                onClick={async () => {
+                  const picked = await bridge.pickPythonInterpreter()
+                  if (picked) setPythonPathDraft(picked)
+                }}
+                className="inline-flex h-9 shrink-0 cursor-pointer items-center gap-1.5 rounded-xl border px-3 text-xs font-medium transition hover:brightness-110"
+                style={{
+                  borderColor: 'var(--dp-border-strong)',
+                  background: 'var(--dp-bg-input)',
+                  color: 'var(--dp-text-primary)'
+                }}
+              >
+                <FolderOpen className="h-3.5 w-3.5" />
+                浏览
+              </button>
+            </div>
+          </div>
+
+          <div className="md:col-span-3">
+            <label className="mb-1 block text-[11px]" style={{ color: 'var(--dp-text-muted)' }}>
+              默认脚本超时（秒）
+            </label>
+            <input
+              type="number"
+              min={5}
+              max={3600}
+              value={scriptTimeoutDraft}
+              onChange={(e) => setScriptTimeoutDraft(e.target.value)}
+              className="dp-tabular w-full rounded-xl border px-3 py-2 font-mono text-xs outline-none"
+              style={{
+                borderColor: 'var(--dp-border-strong)',
+                background: 'var(--dp-bg-input)',
+                color: 'var(--dp-text-primary)'
+              }}
+            />
+          </div>
+        </div>
+
+        <div className="flex flex-wrap items-center justify-between gap-3 pt-1">
+          <div className="min-w-0 flex-1">
+            {pythonInfo && (
+              <div
+                className="inline-flex max-w-full items-center gap-1.5 rounded-xl px-3 py-1.5 text-xs font-medium"
+                style={{
+                  background: pythonInfo.available ? 'rgba(16,185,129,0.16)' : 'rgba(244,63,94,0.16)',
+                  color: pythonInfo.available ? '#34D399' : '#FB7185'
+                }}
+              >
+                {pythonInfo.available ? (
+                  <CheckCircle2 className="h-3.5 w-3.5 shrink-0" />
+                ) : (
+                  <XCircle className="h-3.5 w-3.5 shrink-0" />
+                )}
+                <span className="truncate font-mono text-[11.5px]">
+                  {pythonInfo.available
+                    ? `${pythonInfo.version} · ${pythonInfo.resolvedPath || pythonInfo.command}`
+                    : pythonInfo.error}
+                </span>
+              </div>
+            )}
+          </div>
+
+          <div className="flex items-center gap-2">
+            <button
+              type="button"
+              disabled={detectingPython}
+              onClick={() => void handleDetectPython()}
+              className="inline-flex cursor-pointer items-center gap-1.5 rounded-xl border px-3.5 py-2 text-xs font-medium transition hover:brightness-110 disabled:opacity-50"
+              style={{
+                borderColor: 'var(--dp-border-strong)',
+                background: 'var(--dp-bg-input)',
+                color: 'var(--dp-text-primary)'
+              }}
+            >
+              {detectingPython ? <Loader2 className="h-3.5 w-3.5 animate-spin" /> : null}
+              检测 Python 环境
+            </button>
+            <button
+              type="button"
+              onClick={() => void savePythonSettings()}
+              className="inline-flex cursor-pointer items-center gap-1.5 rounded-xl px-4 py-2 text-xs font-semibold text-white shadow-md transition hover:brightness-110"
+              style={{ background: `linear-gradient(135deg, ${palette.primary}, ${palette.secondary})` }}
+            >
+              {pythonSaved ? <Check className="h-3.5 w-3.5" /> : null}
+              {pythonSaved ? '已保存' : '保存设置'}
             </button>
           </div>
         </div>

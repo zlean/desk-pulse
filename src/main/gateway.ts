@@ -9,11 +9,18 @@ import type {
   NotificationItem,
   NotificationResponsePayload,
   RespondNotificationInput,
+  TriggerTodoOptions,
+  TriggerTodoResult,
   UpdateNoteInput,
   UpdateTodoInput
 } from '@shared/types'
 import { APP_VERSION } from '@shared/constants'
 import type { DeskPulseStore } from './store'
+
+export type TodoTriggerHandler = (
+  todoId: string,
+  options?: TriggerTodoOptions
+) => Promise<TriggerTodoResult>
 
 interface SyncWaiter {
   resolve: (item: NotificationItem) => void
@@ -69,15 +76,18 @@ export class GatewayServer {
   private readonly store: DeskPulseStore
   private readonly onStatusChange: () => void
   private readonly layoutDebugHandler?: LayoutDebugHandler
+  private readonly todoTriggerHandler?: TodoTriggerHandler
 
   constructor(
     store: DeskPulseStore,
     onStatusChange: () => void,
-    layoutDebugHandler?: LayoutDebugHandler
+    layoutDebugHandler?: LayoutDebugHandler,
+    todoTriggerHandler?: TodoTriggerHandler
   ) {
     this.store = store
     this.onStatusChange = onStatusChange
     this.layoutDebugHandler = layoutDebugHandler
+    this.todoTriggerHandler = todoTriggerHandler
     const settings = store.getSettings()
     const port = settings.gatewayPort
     const host = settings.gatewayHost ?? '0.0.0.0'
@@ -375,6 +385,7 @@ export class GatewayServer {
           authEnabled: settings.gatewayAuthEnabled,
           pendingNotifications: this.store.getPendingNotifications().length,
           activeTodos: this.store.getTodos().filter((t) => !t.completed).length,
+          scriptTasks: this.store.getTodos().filter((t) => !t.completed && t.script?.enabled).length,
           notesCount: this.store.getNotes().length
         })
         return
@@ -567,9 +578,49 @@ export class GatewayServer {
         return
       }
 
+      const todoRunMatch = pathname.match(/^\/api\/v1\/todos\/([^/]+)\/run$/)
+      if (todoRunMatch && method === 'POST') {
+        const [, id] = todoRunMatch
+        if (!this.todoTriggerHandler) {
+          this.sendJson(res, 503, { ok: false, error: 'Scheduler not ready' })
+          return
+        }
+        const body = await this.readJsonBody<{
+          mode?: 'full' | 'script_only'
+          wait?: boolean
+        }>(req)
+        const modeParam = url.searchParams.get('mode')
+        const waitParam = url.searchParams.get('wait')
+        const mode =
+          body.mode === 'script_only' || modeParam === 'script_only' || modeParam === 'script'
+            ? 'script_only'
+            : 'full'
+        const wait = Boolean(body.wait ?? (waitParam === 'true' || waitParam === '1'))
+        const result = await this.todoTriggerHandler(id, {
+          mode,
+          triggerSource: 'api',
+          wait
+        })
+        if (!result.ok && result.error === '未找到指定任务') {
+          this.sendJson(res, 404, result)
+          return
+        }
+        this.sendJson(res, wait ? 200 : 202, result)
+        return
+      }
+
       const todoMatch = pathname.match(/^\/api\/v1\/todos\/([^/]+)$/)
       if (todoMatch) {
         const [, id] = todoMatch
+        if (method === 'GET') {
+          const item = this.store.getTodo(id)
+          if (!item) {
+            this.sendJson(res, 404, { ok: false, error: 'Todo not found' })
+            return
+          }
+          this.sendJson(res, 200, { ok: true, item })
+          return
+        }
         if (method === 'PATCH') {
           const body = await this.readJsonBody<Omit<UpdateTodoInput, 'id'>>(req)
           const item = this.store.updateTodo({ ...body, id })
@@ -585,6 +636,15 @@ export class GatewayServer {
           this.sendJson(res, deleted ? 200 : 404, { ok: deleted })
           return
         }
+      }
+
+      // Script Runs Audit API
+      if (method === 'GET' && pathname === '/api/v1/script-runs') {
+        const todoId = url.searchParams.get('todoId') || undefined
+        const limit = Math.min(Number.parseInt(url.searchParams.get('limit') ?? '30', 10) || 30, 100)
+        const items = this.store.getScriptRuns(todoId).slice(0, limit)
+        this.sendJson(res, 200, { ok: true, items })
+        return
       }
 
       // Notes / Daily Journal API

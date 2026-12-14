@@ -13,6 +13,7 @@ import type {
   CustomPetBlueprint,
   DashboardTab,
   RespondNotificationInput,
+  TriggerTodoOptions,
   UpdateNoteInput,
   UpdateTodoInput
 } from '@shared/types'
@@ -21,6 +22,7 @@ import { DeskPulseStore } from './store'
 import { GatewayServer } from './gateway'
 import { RemoteChannelManager } from './remoteChannels'
 import { DeskPulseScheduler } from './scheduler'
+import { PythonScriptRunner } from './pythonRunner'
 import { WindowManager } from './windows'
 import { DeskPulseTray } from './tray'
 import { parseNaturalCapture, testLlmConnection, transcribeAudioBuffer } from './aiService'
@@ -29,6 +31,7 @@ import { generatePetBlueprint } from './ai3dService'
 let store: DeskPulseStore
 let gateway: GatewayServer
 let remoteChannels: RemoteChannelManager
+let pythonRunner: PythonScriptRunner
 let scheduler: DeskPulseScheduler
 let windows: WindowManager
 let tray: DeskPulseTray
@@ -91,6 +94,7 @@ function buildSnapshot(): AppStateSnapshot {
     notifications: store.getNotifications(),
     todos: store.getTodos(),
     notes: store.getNotes(),
+    scriptRuns: store.getScriptRuns(),
     customModels: store.getCustomModels(),
     customBlueprints: store.getCustomBlueprints(),
     callbackEchoes: store.getCallbackEchoes(),
@@ -253,6 +257,78 @@ function setupIpc(): void {
 
   ipcMain.handle(IPC_CHANNELS.DELETE_TODO, (_e, id: string) => {
     return store.deleteTodo(id)
+  })
+
+  ipcMain.handle(
+    IPC_CHANNELS.TRIGGER_TODO,
+    async (_e, payload: { id: string; options?: TriggerTodoOptions }) => {
+      const res = await scheduler.triggerTodo(payload.id, payload.options)
+      windows.syncOverlayVisibility()
+      return res
+    }
+  )
+
+  ipcMain.handle(IPC_CHANNELS.CANCEL_SCRIPT_RUN, (_e, runId: string) => {
+    return pythonRunner.cancelRun(runId)
+  })
+
+  ipcMain.handle(IPC_CHANNELS.CLEAR_SCRIPT_RUNS, (_e, todoId?: string) => {
+    store.clearScriptRuns(todoId)
+    return buildSnapshot()
+  })
+
+  ipcMain.handle(IPC_CHANNELS.DETECT_PYTHON, async (_e, preferredPath?: string) => {
+    return pythonRunner.detectPython(preferredPath)
+  })
+
+  ipcMain.handle(IPC_CHANNELS.PICK_PYTHON_FILE, async () => {
+    const parent = windows.getDashboardWindow()
+    const options: Electron.OpenDialogOptions = {
+      title: '选择 Python 脚本文件 (.py)',
+      filters: [
+        { name: 'Python 脚本', extensions: ['py', 'pyw'] },
+        { name: '所有文件', extensions: ['*'] }
+      ],
+      properties: ['openFile']
+    }
+    const result = parent
+      ? await dialog.showOpenDialog(parent, options)
+      : await dialog.showOpenDialog(options)
+    if (result.canceled || result.filePaths.length === 0) return null
+    return result.filePaths[0]
+  })
+
+  ipcMain.handle(IPC_CHANNELS.PICK_PYTHON_INTERPRETER, async () => {
+    const parent = windows.getDashboardWindow()
+    const options: Electron.OpenDialogOptions = {
+      title: '选择 Python 解释器可执行文件',
+      filters:
+        process.platform === 'win32'
+          ? [
+              { name: '可执行文件', extensions: ['exe', 'bat', 'cmd'] },
+              { name: '所有文件', extensions: ['*'] }
+            ]
+          : [{ name: '所有文件', extensions: ['*'] }],
+      properties: ['openFile']
+    }
+    const result = parent
+      ? await dialog.showOpenDialog(parent, options)
+      : await dialog.showOpenDialog(options)
+    if (result.canceled || result.filePaths.length === 0) return null
+    return result.filePaths[0]
+  })
+
+  ipcMain.handle(IPC_CHANNELS.PICK_DIRECTORY, async () => {
+    const parent = windows.getDashboardWindow()
+    const options: Electron.OpenDialogOptions = {
+      title: '选择脚本工作目录',
+      properties: ['openDirectory']
+    }
+    const result = parent
+      ? await dialog.showOpenDialog(parent, options)
+      : await dialog.showOpenDialog(options)
+    if (result.canceled || result.filePaths.length === 0) return null
+    return result.filePaths[0]
   })
 
   // Notes / Daily Journal IPC
@@ -524,9 +600,17 @@ app.whenReady().then(async () => {
         }
       : undefined
 
-  gateway = new GatewayServer(store, () => broadcastState(), layoutDebugHandler)
+  pythonRunner = new PythonScriptRunner(store)
+  let resolveGatewayUrl = (): string => `http://127.0.0.1:${store.getSettings().gatewayPort}`
+  scheduler = new DeskPulseScheduler(store, pythonRunner, () => resolveGatewayUrl())
+  gateway = new GatewayServer(
+    store,
+    () => broadcastState(),
+    layoutDebugHandler,
+    (todoId, opts) => scheduler.triggerTodo(todoId, opts)
+  )
+  resolveGatewayUrl = () => gateway.getStatus().baseUrl
   remoteChannels = new RemoteChannelManager(store, gateway, () => broadcastState())
-  scheduler = new DeskPulseScheduler(store)
   tray = new DeskPulseTray(store, {
     openDashboard: (tab) => windows.openDashboard(tab),
     openCapture: () => windows.openCaptureWindow(),
@@ -587,6 +671,7 @@ app.on('before-quit', async () => {
   globalShortcut.unregisterAll()
   remoteChannels?.stop()
   scheduler?.stop()
+  pythonRunner?.stopAll()
   tray?.destroy()
   await gateway?.stop()
 })

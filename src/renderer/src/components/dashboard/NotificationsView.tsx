@@ -6,14 +6,16 @@ import {
   Check,
   CheckCircle2,
   Clock,
+  Loader2,
   RefreshCw,
   Send,
+  Terminal,
   Trash2,
   Webhook,
   XCircle,
   Zap
 } from 'lucide-react'
-import type { AppStateSnapshot, NotificationItem } from '@shared/types'
+import type { AppStateSnapshot, NotificationItem, ScriptRunRecord } from '@shared/types'
 import { ACCENT_TOKENS } from '@shared/constants'
 import { getBridge } from '@renderer/lib/ipc'
 import { formatRelativeTime } from '@renderer/lib/time'
@@ -31,9 +33,16 @@ export const NotificationsView: React.FC<NotificationsViewProps> = ({ snapshot }
   const [multiDrafts, setMultiDrafts] = useState<Record<string, string[]>>({})
   const [inlineErrors, setInlineErrors] = useState<Record<string, string>>({})
   const [retryingId, setRetryingId] = useState<string | null>(null)
+  const [expandedRunNotifIds, setExpandedRunNotifIds] = useState<Record<string, boolean>>({})
 
   const bridge = useMemo(() => getBridge(), [])
   const palette = ACCENT_TOKENS[snapshot.settings.accent] ?? ACCENT_TOKENS.iris
+
+  const scriptRunMap = useMemo(() => {
+    const map = new Map<string, ScriptRunRecord>()
+    for (const r of snapshot.scriptRuns ?? []) map.set(r.id, r)
+    return map
+  }, [snapshot.scriptRuns])
 
   const stats = useMemo(() => {
     const total = snapshot.notifications.length
@@ -240,6 +249,8 @@ export const NotificationsView: React.FC<NotificationsViewProps> = ({ snapshot }
 
             const actions = item.interaction.actions ?? []
             const multiSel = multiDrafts[item.id] ?? []
+            const linkedRun = item.scriptRunId ? scriptRunMap.get(item.scriptRunId) : undefined
+            const runExpanded = Boolean(expandedRunNotifIds[item.id])
 
             return (
               <div
@@ -464,6 +475,100 @@ export const NotificationsView: React.FC<NotificationsViewProps> = ({ snapshot }
                           </button>
                         </div>
                       )
+                    )}
+                  </div>
+                )}
+
+                {/* Linked Python Script Run Status */}
+                {linkedRun && (
+                  <div
+                    className="mt-3 rounded-xl border p-2.5 space-y-2"
+                    style={{ borderColor: 'var(--dp-border)', background: 'var(--dp-bg-input)' }}
+                  >
+                    <div className="flex flex-wrap items-center justify-between gap-2 text-[11px]">
+                      <span
+                        className="inline-flex items-center gap-1.5 font-medium"
+                        style={{
+                          color:
+                            linkedRun.status === 'running'
+                              ? '#38BDF8'
+                              : linkedRun.status === 'success'
+                                ? '#34D399'
+                                : linkedRun.status === 'cancelled'
+                                  ? 'var(--dp-text-muted)'
+                                  : '#FB7185'
+                        }}
+                      >
+                        {linkedRun.status === 'running' ? (
+                          <Loader2 className="h-3.5 w-3.5 animate-spin" />
+                        ) : (
+                          <Terminal className="h-3.5 w-3.5" />
+                        )}
+                        <span>
+                          联动 Python 脚本「{linkedRun.scriptLabel}」：
+                          {linkedRun.status === 'running'
+                            ? '运行中...'
+                            : linkedRun.status === 'success'
+                              ? `执行成功 (${
+                                  typeof linkedRun.durationMs === 'number'
+                                    ? linkedRun.durationMs < 1000
+                                      ? `${linkedRun.durationMs}ms`
+                                      : `${(linkedRun.durationMs / 1000).toFixed(2)}s`
+                                    : '完成'
+                                })`
+                              : linkedRun.status === 'timeout'
+                                ? '执行超时'
+                                : linkedRun.status === 'cancelled'
+                                  ? '已停止'
+                                  : `执行失败 (exit ${linkedRun.exitCode ?? 'err'})`}
+                        </span>
+                      </span>
+
+                      {(linkedRun.stdout || linkedRun.stderr || linkedRun.error) && (
+                        <button
+                          type="button"
+                          onClick={() =>
+                            setExpandedRunNotifIds((prev) => ({
+                              ...prev,
+                              [item.id]: !prev[item.id]
+                            }))
+                          }
+                          className="cursor-pointer rounded-lg border px-2 py-0.5 text-[10.5px]"
+                          style={{
+                            borderColor: 'var(--dp-border-strong)',
+                            color: 'var(--dp-text-secondary)'
+                          }}
+                        >
+                          {runExpanded ? '收起输出' : '查看输出'}
+                        </button>
+                      )}
+                    </div>
+
+                    {runExpanded && (
+                      <div className="space-y-1.5">
+                        {linkedRun.error && (
+                          <div className="rounded-lg bg-rose-500/12 px-2 py-1 text-[11px] text-rose-400">
+                            {linkedRun.error}
+                          </div>
+                        )}
+                        {linkedRun.stdout && (
+                          <pre
+                            className="dp-scroll max-h-36 overflow-auto rounded-lg border p-2 font-mono text-[11px] whitespace-pre-wrap break-all"
+                            style={{
+                              borderColor: 'var(--dp-border)',
+                              background: 'var(--dp-bg-surface)',
+                              color: 'var(--dp-text-primary)'
+                            }}
+                          >
+                            {linkedRun.stdout}
+                          </pre>
+                        )}
+                        {linkedRun.stderr && (
+                          <pre className="dp-scroll max-h-36 overflow-auto rounded-lg border border-rose-500/30 bg-rose-500/8 p-2 font-mono text-[11px] whitespace-pre-wrap break-all text-rose-300">
+                            {linkedRun.stderr}
+                          </pre>
+                        )}
+                      </div>
                     )}
                   </div>
                 )}

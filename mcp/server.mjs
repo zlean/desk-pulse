@@ -190,21 +190,51 @@ server.registerTool(
 server.registerTool(
   'desk_add_todo',
   {
-    title: 'Add Scheduled Todo Reminder',
+    title: 'Add Scheduled Todo / Python Script Task',
     description:
-      'Create a personal Todo item in DeskPulse with an optional ISO reminder timestamp that triggers a strong desktop reminder when due.',
+      'Create a scheduled Todo reminder in DeskPulse, optionally attached with a local Python script file or inline Python code that runs together with (or before/instead of) the desktop notification. Supports one-shot, daily, weekdays, weekly, hourly, interval, and 5-field cron schedules.',
     inputSchema: {
-      title: z.string().describe('Todo title'),
+      title: z.string().describe('Todo / scheduled task title'),
       notes: z.string().optional().describe('Optional notes (supports clickable URLs)'),
       remindAt: z
         .string()
         .optional()
-        .describe('Optional ISO-8601 timestamp when DeskPulse should alert the user'),
+        .describe('Optional ISO-8601 timestamp when DeskPulse should trigger (auto-computed for cron/interval/hourly if omitted)'),
       priority: z.enum(['low', 'medium', 'high']).optional(),
-      repeat: z.enum(['none', 'daily', 'weekdays', 'weekly']).optional()
+      repeat: z.enum(['none', 'hourly', 'daily', 'weekdays', 'weekly', 'interval', 'cron']).optional(),
+      repeatIntervalMinutes: z
+        .number()
+        .int()
+        .min(1)
+        .max(10080)
+        .optional()
+        .describe('Interval in minutes when repeat is "interval"'),
+      cronExpression: z
+        .string()
+        .optional()
+        .describe('5-field cron expression (e.g. "0 9 * * 1-5") when repeat is "cron"'),
+      script: z
+        .object({
+          enabled: z.boolean().default(true),
+          mode: z.enum(['file', 'inline']).describe('Run a local .py file or inline Python code'),
+          scriptPath: z.string().optional().describe('Path to local .py file when mode is "file"'),
+          inlineCode: z.string().optional().describe('Python source code when mode is "inline"'),
+          args: z.string().optional().describe('Optional CLI arguments passed to the Python script'),
+          cwd: z.string().optional().describe('Optional working directory'),
+          pythonPath: z.string().optional().describe('Optional custom Python interpreter path (e.g. venv)'),
+          triggerMode: z
+            .enum(['notify_and_run', 'run_then_notify', 'script_only'])
+            .optional()
+            .describe('notify_and_run: alert and run script simultaneously; run_then_notify: include script output in alert; script_only: run silently (alerts on failure)'),
+          timeoutSeconds: z.number().int().min(5).max(3600).optional(),
+          notifyOnFailure: z.boolean().optional(),
+          notifyOnComplete: z.boolean().optional()
+        })
+        .optional()
+        .describe('Optional Python script automation attached to this scheduled task')
     }
   },
-  async ({ title, notes, remindAt, priority, repeat }) => {
+  async ({ title, notes, remindAt, priority, repeat, repeatIntervalMinutes, cronExpression, script }) => {
     const result = await callGateway('/api/v1/todos', {
       method: 'POST',
       body: JSON.stringify({
@@ -213,9 +243,60 @@ server.registerTool(
         dueAt: remindAt,
         remindAt,
         priority: priority || 'medium',
-        repeat: repeat || 'none'
+        repeat: repeat || 'none',
+        repeatIntervalMinutes,
+        cronExpression,
+        script
       })
     })
+    return {
+      content: [{ type: 'text', text: JSON.stringify(result, null, 2) }]
+    }
+  }
+)
+
+server.registerTool(
+  'desk_run_todo',
+  {
+    title: 'Trigger Scheduled Todo or Python Script Now',
+    description:
+      'Immediately trigger a DeskPulse scheduled task (notification + Python script, or script-only test run) without altering its upcoming schedule.',
+    inputSchema: {
+      todoId: z.string().describe('Target Todo task ID'),
+      scriptOnly: z.boolean().optional().describe('Set true to execute only the attached Python script without firing the reminder'),
+      wait: z.boolean().optional().describe('Set true to wait for Python script completion and return stdout/stderr/exitCode')
+    }
+  },
+  async ({ todoId, scriptOnly, wait }) => {
+    const result = await callGateway(`/api/v1/todos/${encodeURIComponent(todoId)}/run`, {
+      method: 'POST',
+      body: JSON.stringify({
+        mode: scriptOnly ? 'script_only' : 'full',
+        wait: Boolean(wait)
+      })
+    })
+    return {
+      content: [{ type: 'text', text: JSON.stringify(result, null, 2) }]
+    }
+  }
+)
+
+server.registerTool(
+  'desk_list_script_runs',
+  {
+    title: 'List Python Script Execution Logs',
+    description: 'Fetch recent Python script execution history (status, exit code, stdout, stderr, duration) for scheduled tasks.',
+    inputSchema: {
+      todoId: z.string().optional().describe('Optional Todo task ID to filter logs'),
+      limit: z.number().int().min(1).max(100).optional().describe('Max records to return (default 20)')
+    }
+  },
+  async ({ todoId, limit }) => {
+    const params = new URLSearchParams()
+    if (todoId) params.set('todoId', todoId)
+    if (limit) params.set('limit', String(limit))
+    const qs = params.toString() ? `?${params.toString()}` : ''
+    const result = await callGateway(`/api/v1/script-runs${qs}`)
     return {
       content: [{ type: 'text', text: JSON.stringify(result, null, 2) }]
     }

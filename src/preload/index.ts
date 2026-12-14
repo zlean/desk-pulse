@@ -13,8 +13,11 @@ import type {
   DashboardTab,
   NoteItem,
   NotificationItem,
+  PythonEnvInfo,
   RespondNotificationInput,
   TodoItem,
+  TriggerTodoOptions,
+  TriggerTodoResult,
   UpdateNoteInput,
   UpdateTodoInput
 } from '@shared/types'
@@ -35,6 +38,13 @@ export interface DeskPulseBridge {
   createTodo: (input: CreateTodoInput) => Promise<TodoItem>
   updateTodo: (input: UpdateTodoInput) => Promise<TodoItem | undefined>
   deleteTodo: (id: string) => Promise<boolean>
+  triggerTodo: (id: string, options?: TriggerTodoOptions) => Promise<TriggerTodoResult>
+  cancelScriptRun: (runId: string) => Promise<boolean>
+  clearScriptRuns: (todoId?: string) => Promise<AppStateSnapshot>
+  detectPython: (preferredPath?: string) => Promise<PythonEnvInfo>
+  pickPythonFile: () => Promise<string | null>
+  pickPythonInterpreter: () => Promise<string | null>
+  pickDirectory: () => Promise<string | null>
   createNote: (input: CreateNoteInput) => Promise<NoteItem>
   updateNote: (input: UpdateNoteInput) => Promise<NoteItem | undefined>
   deleteNote: (id: string) => Promise<boolean>
@@ -113,6 +123,13 @@ const api: DeskPulseBridge = {
   createTodo: (input) => ipcRenderer.invoke(IPC_CHANNELS.CREATE_TODO, input),
   updateTodo: (input) => ipcRenderer.invoke(IPC_CHANNELS.UPDATE_TODO, input),
   deleteTodo: (id) => ipcRenderer.invoke(IPC_CHANNELS.DELETE_TODO, id),
+  triggerTodo: (id, options) => ipcRenderer.invoke(IPC_CHANNELS.TRIGGER_TODO, { id, options }),
+  cancelScriptRun: (runId) => ipcRenderer.invoke(IPC_CHANNELS.CANCEL_SCRIPT_RUN, runId),
+  clearScriptRuns: (todoId) => ipcRenderer.invoke(IPC_CHANNELS.CLEAR_SCRIPT_RUNS, todoId),
+  detectPython: (preferredPath) => ipcRenderer.invoke(IPC_CHANNELS.DETECT_PYTHON, preferredPath),
+  pickPythonFile: () => ipcRenderer.invoke(IPC_CHANNELS.PICK_PYTHON_FILE),
+  pickPythonInterpreter: () => ipcRenderer.invoke(IPC_CHANNELS.PICK_PYTHON_INTERPRETER),
+  pickDirectory: () => ipcRenderer.invoke(IPC_CHANNELS.PICK_DIRECTORY),
   createNote: (input) => ipcRenderer.invoke(IPC_CHANNELS.CREATE_NOTE, input),
   updateNote: (input) => ipcRenderer.invoke(IPC_CHANNELS.UPDATE_NOTE, input),
   deleteNote: (id) => ipcRenderer.invoke(IPC_CHANNELS.DELETE_NOTE, id),

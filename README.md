@@ -123,8 +123,9 @@ chmod +x DeskPulse-0.2.0-linux-x86_64.AppImage
   2. **同步阻塞等待（Sync Wait）**：请求携带 `waitForResponse: true`，挂起连接直到用户点选或回复后直接返回结果 JSON。
   3. **官方 MCP Server**：`mcp/server.mjs` 可直接接入 Claude Desktop / Codex / Cursor / T3 Code，提供 `desk_notify`、`desk_ask_user`、`desk_add_todo`、`desk_list_todos`、`desk_add_note`、`desk_list_notes`。
   4. **命令行 CLI 工具**：`cli/deskpulse.mjs` 一行命令发提醒、等回复、加待办或记笔记。
-- **AI 个人助手（Todo 强提醒 + 日常随手记 + 全局桌面速记浮窗）**
-  - 按 `Alt+Shift+P` 随时唤起 Spotlight 悬浮速记条，支持自然语言文本或普通麦克风录入，通过配置的 OpenAI 兼容小模型（支持 OpenAI / DeepSeek / 通义千问 / 硅基流动 / 智谱 / 本地 Ollama）自动纠错拆解为带定时提醒的 Todo 和分类日常随手记。
+- **AI 个人助手（Todo 强提醒 + Python 定时脚本 + 日常随手记 + 全局桌面速记浮窗）**
+  - 按 `Alt+Shift+P` 随时唤起 Spotlight 悬浮速记条，支持自然语言文本或普通麦克风录入，通过配置的 OpenAI 兼容小模型自动纠错拆解为带定时提醒的 Todo 和分类日常随手记。
+  - **定时任务联动 Python 脚本**：支持单次 / 每小时 / 每天 / 工作日 / 每周 / 固定间隔 / 5 段 Cron 表达式，每个定时任务可挂载本地 `.py` 脚本文件或内联 Python 代码，支持「**通知并同时执行脚本**」「**先跑脚本再带结果通知**」「**仅静默执行（失败告警）**」三种模式，自动注入 `DESKPULSE_URL` / `DESKPULSE_TASK_TITLE` 等环境变量，提供执行历史日志查看、手动测试运行与停止控制。
 
 ---
 
@@ -157,7 +158,9 @@ npm run dist:linux:arm64 # arm64
 - `POST /api/v1/notify` — 推送桌面强提醒（支持异步 `callback` 与同步 `waitForResponse: true`）
 - `GET /api/v1/notifications` / `GET /api/v1/notifications/:id` — 查询通知与响应结果
 - `POST /api/v1/notifications/:id/cancel` — 取消过期/无须处理的待处理气泡
-- `GET / POST /api/v1/todos`、`PATCH / DELETE /api/v1/todos/:id` — 待办管理接口
+- `GET / POST /api/v1/todos`、`GET / PATCH / DELETE /api/v1/todos/:id` — 待办与 Python 脚本定时任务管理接口
+- `POST /api/v1/todos/:id/run` — 手动触发定时任务（支持 `mode: "full" | "script_only"` 与 `wait: true`）
+- `GET /api/v1/script-runs` — 查询定时 Python 脚本执行日志与输出
 - `GET / POST /api/v1/notes`、`PATCH / DELETE /api/v1/notes/:id` — 日常随手记与检索接口
 - `POST /api/v1/debug/callback-echo` — 内置回调调试接收器（在控制台实时查看收到的回调 JSON）
 

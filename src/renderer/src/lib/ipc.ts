@@ -12,8 +12,11 @@ import type {
   DashboardTab,
   NoteItem,
   NotificationItem,
+  PythonEnvInfo,
   RespondNotificationInput,
   TodoItem,
+  TriggerTodoOptions,
+  TriggerTodoResult,
   UpdateNoteInput,
   UpdateTodoInput
 } from '@shared/types'
@@ -34,6 +37,13 @@ export interface DeskPulseBridge {
   createTodo: (input: CreateTodoInput) => Promise<TodoItem>
   updateTodo: (input: UpdateTodoInput) => Promise<TodoItem | undefined>
   deleteTodo: (id: string) => Promise<boolean>
+  triggerTodo: (id: string, options?: TriggerTodoOptions) => Promise<TriggerTodoResult>
+  cancelScriptRun: (runId: string) => Promise<boolean>
+  clearScriptRuns: (todoId?: string) => Promise<AppStateSnapshot>
+  detectPython: (preferredPath?: string) => Promise<PythonEnvInfo>
+  pickPythonFile: () => Promise<string | null>
+  pickPythonInterpreter: () => Promise<string | null>
+  pickDirectory: () => Promise<string | null>
   createNote: (input: CreateNoteInput) => Promise<NoteItem>
   updateNote: (input: UpdateNoteInput) => Promise<NoteItem | undefined>
   deleteNote: (id: string) => Promise<boolean>
@@ -93,6 +103,7 @@ const fallbackState: AppStateSnapshot = {
   notifications: [],
   todos: [],
   notes: [],
+  scriptRuns: [],
   customModels: [],
   customBlueprints: [],
   callbackEchoes: [],
@@ -149,6 +160,13 @@ export function getBridge(): DeskPulseBridge {
     }),
     updateTodo: async () => undefined,
     deleteTodo: async () => true,
+    triggerTodo: async (todoId) => ({ ok: false, todoId, error: 'Browser preview mode' }),
+    cancelScriptRun: async () => false,
+    clearScriptRuns: async () => fallbackState,
+    detectPython: async () => ({ available: false, error: 'Browser preview mode' }),
+    pickPythonFile: async () => null,
+    pickPythonInterpreter: async () => null,
+    pickDirectory: async () => null,
     createNote: async (input) => ({
       id: crypto.randomUUID(),
       title: input.title,

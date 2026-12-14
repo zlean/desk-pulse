@@ -53,6 +53,10 @@ export const BubbleWindowApp: React.FC<BubbleWindowAppProps> = ({ snapshot }) =>
   }, [activeId, pendingNotifications])
 
   const activeNotification = pendingNotifications[activeIdx]
+  const activeScriptRun = useMemo(() => {
+    if (!activeNotification?.scriptRunId) return undefined
+    return (snapshot.scriptRuns ?? []).find((r) => r.id === activeNotification.scriptRunId)
+  }, [activeNotification?.scriptRunId, snapshot.scriptRuns])
 
   // Report exact un-transformed CSS layout dimensions (unaffected by spring scale animation)
   const reportSize = useCallback(() => {
@@ -146,6 +150,7 @@ export const BubbleWindowApp: React.FC<BubbleWindowAppProps> = ({ snapshot }) =>
           <NotificationBubble
             key={activeNotification.id}
             item={activeNotification}
+            scriptRun={activeScriptRun}
             index={activeIdx}
             total={pendingNotifications.length}
             accent={settings.accent}

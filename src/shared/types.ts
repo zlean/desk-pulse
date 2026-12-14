@@ -73,6 +73,7 @@ export interface NotificationItem {
   callback?: CallbackConfig
   metadata?: Record<string, unknown>
   todoId?: string
+  scriptRunId?: string
   waitMode: 'async' | 'sync'
   status: 'pending' | 'responded' | 'dismissed' | 'timeout' | 'cancelled'
   createdAt: string
@@ -91,6 +92,7 @@ export interface CreateNotificationInput {
   callback?: CallbackConfig
   metadata?: Record<string, unknown>
   todoId?: string
+  scriptRunId?: string
   waitForResponse?: boolean
   timeoutSeconds?: number
 }
@@ -105,7 +107,62 @@ export interface RespondNotificationInput {
 }
 
 export type TodoPriority = 'low' | 'medium' | 'high'
-export type TodoRepeat = 'none' | 'daily' | 'weekdays' | 'weekly'
+export type TodoRepeat =
+  | 'none'
+  | 'hourly'
+  | 'daily'
+  | 'weekdays'
+  | 'weekly'
+  | 'interval'
+  | 'cron'
+
+export type PythonScriptMode = 'file' | 'inline'
+export type ScriptTriggerMode = 'notify_and_run' | 'run_then_notify' | 'script_only'
+export type ScriptRunStatus = 'running' | 'success' | 'failed' | 'timeout' | 'cancelled'
+export type ScriptRunTriggerSource = 'schedule' | 'manual' | 'retry' | 'api'
+
+export interface TodoScriptConfig {
+  enabled: boolean
+  mode: PythonScriptMode
+  scriptPath?: string
+  inlineCode?: string
+  args?: string
+  cwd?: string
+  pythonPath?: string
+  env?: Record<string, string>
+  timeoutSeconds?: number
+  triggerMode: ScriptTriggerMode
+  notifyOnFailure?: boolean
+  notifyOnComplete?: boolean
+}
+
+export interface ScriptRunRecord {
+  id: string
+  todoId: string
+  todoTitle: string
+  triggerSource: ScriptRunTriggerSource
+  triggerMode: ScriptTriggerMode
+  mode: PythonScriptMode
+  scriptLabel: string
+  pythonCommand: string
+  status: ScriptRunStatus
+  startedAt: string
+  finishedAt?: string
+  durationMs?: number
+  exitCode?: number | null
+  signal?: string | null
+  stdout: string
+  stderr: string
+  error?: string
+}
+
+export interface PythonEnvInfo {
+  available: boolean
+  command?: string
+  resolvedPath?: string
+  version?: string
+  error?: string
+}
 
 export interface TodoItem {
   id: string
@@ -115,9 +172,13 @@ export interface TodoItem {
   remindAt?: string
   priority: TodoPriority
   repeat: TodoRepeat
+  repeatIntervalMinutes?: number
+  cronExpression?: string
   completed: boolean
   completedAt?: string
   remindedAt?: string
+  lastTriggeredAt?: string
+  script?: TodoScriptConfig
   tags: string[]
   createdAt: string
   updatedAt: string
@@ -130,6 +191,9 @@ export interface CreateTodoInput {
   remindAt?: string
   priority?: TodoPriority
   repeat?: TodoRepeat
+  repeatIntervalMinutes?: number
+  cronExpression?: string
+  script?: TodoScriptConfig
   tags?: string[]
 }
 
@@ -141,8 +205,25 @@ export interface UpdateTodoInput {
   remindAt?: string | null
   priority?: TodoPriority
   repeat?: TodoRepeat
+  repeatIntervalMinutes?: number | null
+  cronExpression?: string | null
   completed?: boolean
+  script?: TodoScriptConfig | null
   tags?: string[]
+}
+
+export interface TriggerTodoOptions {
+  mode?: 'full' | 'script_only'
+  triggerSource?: ScriptRunTriggerSource
+  wait?: boolean
+}
+
+export interface TriggerTodoResult {
+  ok: boolean
+  todoId: string
+  notificationId?: string
+  scriptRun?: ScriptRunRecord
+  error?: string
 }
 
 export type NoteCategory = 'daily' | 'idea' | 'meeting' | 'memo' | 'link'
@@ -300,6 +381,8 @@ export interface AppSettings {
   overlayPosition?: OverlayPosition
   overlayLayoutVersion?: number
   ai: AiConfig
+  pythonPath?: string
+  scriptDefaultTimeoutSeconds?: number
   deviceId: string
   remoteChannels: RemoteChannelConfig[]
 }
@@ -318,6 +401,7 @@ export interface AppStateSnapshot {
   notifications: NotificationItem[]
   todos: TodoItem[]
   notes: NoteItem[]
+  scriptRuns: ScriptRunRecord[]
   customModels: CustomModelEntry[]
   customBlueprints: CustomPetBlueprint[]
   callbackEchoes: CallbackEchoRecord[]

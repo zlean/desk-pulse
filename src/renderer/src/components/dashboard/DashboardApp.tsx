@@ -38,7 +38,7 @@ const NAV_ITEMS: Array<{
   icon: React.ComponentType<{ className?: string; style?: React.CSSProperties }>
 }> = [
   { id: 'notifications', label: '通知中心', icon: Bell },
-  { id: 'todos', label: '待办与提醒', icon: CheckSquare },
+  { id: 'todos', label: '待办与定时任务', icon: CheckSquare },
   { id: 'notes', label: '日常随手记', icon: StickyNote },
   { id: 'appearance', label: '外观与 3D 工坊', icon: Palette },
   { id: 'integrations', label: '接入与调试', icon: Webhook },

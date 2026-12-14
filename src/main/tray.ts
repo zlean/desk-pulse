@@ -183,7 +183,7 @@ export class DeskPulseTray {
         click: () => this.actions.openDashboard('notifications')
       },
       {
-        label: '待办与日程提醒',
+        label: '待办与定时任务',
         click: () => this.actions.openDashboard('todos')
       },
       {

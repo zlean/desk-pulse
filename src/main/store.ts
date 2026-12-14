@@ -17,25 +17,66 @@ import type {
   NotificationResponsePayload,
   OverlayPosition,
   RespondNotificationInput,
+  ScriptRunRecord,
   TodoItem,
   TodoRepeat,
+  TodoScriptConfig,
   UpdateNoteInput,
   UpdateTodoInput
 } from '@shared/types'
 import { DEFAULT_AI_CONFIG, DEFAULT_SETTINGS } from '@shared/constants'
+import { computeInitialScheduleDate, computeNextScheduleDate } from '@shared/schedule'
 
 interface PersistedData {
   settings: AppSettings
   notifications: NotificationItem[]
   todos: TodoItem[]
   notes: NoteItem[]
+  scriptRuns: ScriptRunRecord[]
   customModels: CustomModelEntry[]
   customBlueprints: CustomPetBlueprint[]
   seeded?: boolean
 }
 
 const MAX_NOTIFICATIONS = 200
+const MAX_SCRIPT_RUNS = 100
 const MAX_ECHOES = 40
+
+function normalizeScriptConfig(raw?: TodoScriptConfig | null): TodoScriptConfig | undefined {
+  if (!raw || typeof raw !== 'object') return undefined
+  const mode = raw.mode === 'inline' ? 'inline' : 'file'
+  const triggerMode =
+    raw.triggerMode === 'run_then_notify' || raw.triggerMode === 'script_only'
+      ? raw.triggerMode
+      : 'notify_and_run'
+  const timeoutSeconds =
+    typeof raw.timeoutSeconds === 'number' && Number.isFinite(raw.timeoutSeconds) && raw.timeoutSeconds > 0
+      ? Math.min(Math.max(Math.round(raw.timeoutSeconds), 5), 3600)
+      : undefined
+  const env =
+    raw.env && typeof raw.env === 'object' && !Array.isArray(raw.env)
+      ? Object.fromEntries(
+          Object.entries(raw.env)
+            .filter(([k, v]) => k.trim() && typeof v === 'string')
+            .map(([k, v]) => [k.trim(), v])
+        )
+      : undefined
+
+  return {
+    enabled: Boolean(raw.enabled),
+    mode,
+    scriptPath: raw.scriptPath?.trim() || undefined,
+    inlineCode: raw.inlineCode ?? undefined,
+    args: raw.args?.trim() || undefined,
+    cwd: raw.cwd?.trim() || undefined,
+    pythonPath: raw.pythonPath?.trim() || undefined,
+    env: env && Object.keys(env).length > 0 ? env : undefined,
+    timeoutSeconds,
+    triggerMode,
+    notifyOnFailure: raw.notifyOnFailure !== false,
+    notifyOnComplete: Boolean(raw.notifyOnComplete)
+  }
+}
 
 function inferInteraction(raw?: Partial<NotificationInteraction>): NotificationInteraction {
   const actions = raw?.actions?.filter((a) => a && a.id && a.label)
@@ -69,33 +110,13 @@ function inferInteraction(raw?: Partial<NotificationInteraction>): NotificationI
   }
 }
 
-export function computeNextRepeatDate(baseIso: string, repeat: TodoRepeat): string | undefined {
-  if (repeat === 'none') return undefined
-  const date = new Date(baseIso)
-  if (Number.isNaN(date.getTime())) return undefined
-
-  const nowMs = Date.now()
-  const next = new Date(date.getTime())
-  const advanceOnce = (): void => {
-    if (repeat === 'daily') {
-      next.setDate(next.getDate() + 1)
-    } else if (repeat === 'weekdays') {
-      do {
-        next.setDate(next.getDate() + 1)
-      } while (next.getDay() === 0 || next.getDay() === 6)
-    } else if (repeat === 'weekly') {
-      next.setDate(next.getDate() + 7)
-    }
-  }
-
-  advanceOnce()
-  // If a repeating todo was overdue by multiple cycles, advance cleanly into the future so it does not immediately re-fire
-  let guard = 0
-  while (next.getTime() <= nowMs && guard < 400) {
-    advanceOnce()
-    guard++
-  }
-  return next.toISOString()
+export function computeNextRepeatDate(
+  baseIso: string,
+  repeat: TodoRepeat,
+  repeatIntervalMinutes?: number,
+  cronExpression?: string
+): string | undefined {
+  return computeNextScheduleDate(baseIso, { repeat, repeatIntervalMinutes, cronExpression })
 }
 
 export class DeskPulseStore extends EventEmitter {
@@ -166,6 +187,18 @@ export class DeskPulseStore extends EventEmitter {
           notifications: Array.isArray(parsed.notifications) ? parsed.notifications : [],
           todos: Array.isArray(parsed.todos) ? parsed.todos : [],
           notes: Array.isArray(parsed.notes) ? parsed.notes : [],
+          scriptRuns: Array.isArray(parsed.scriptRuns)
+            ? parsed.scriptRuns.slice(0, MAX_SCRIPT_RUNS).map((r) =>
+                r.status === 'running'
+                  ? {
+                      ...r,
+                      status: 'cancelled' as const,
+                      finishedAt: r.finishedAt || new Date().toISOString(),
+                      error: r.error || '应用已重启，上次脚本运行中断'
+                    }
+                  : r
+              )
+            : [],
           customModels: Array.isArray(parsed.customModels) ? parsed.customModels : [],
           customBlueprints: Array.isArray(parsed.customBlueprints) ? parsed.customBlueprints : [],
           seeded: parsed.seeded ?? true
@@ -233,6 +266,7 @@ export class DeskPulseStore extends EventEmitter {
       ],
       customModels: [],
       customBlueprints: [],
+      scriptRuns: [],
       seeded: true
     }
 
@@ -373,6 +407,7 @@ export class DeskPulseStore extends EventEmitter {
         : undefined,
       metadata: input.metadata ?? input.callback?.metadata,
       todoId: input.todoId,
+      scriptRunId: input.scriptRunId,
       waitMode: input.waitForResponse ? 'sync' : 'async',
       status: 'pending',
       createdAt: now.toISOString(),
@@ -480,8 +515,12 @@ export class DeskPulseStore extends EventEmitter {
   }
 
   private completeTodoInternal(todo: TodoItem, nowIso: string): void {
-    if (todo.repeat !== 'none' && (todo.dueAt || todo.remindAt)) {
-      const nextIso = computeNextRepeatDate(todo.dueAt ?? todo.remindAt ?? nowIso, todo.repeat)
+    if (todo.repeat !== 'none') {
+      const nextIso = computeNextScheduleDate(todo.dueAt ?? todo.remindAt ?? nowIso, {
+        repeat: todo.repeat,
+        repeatIntervalMinutes: todo.repeatIntervalMinutes,
+        cronExpression: todo.cronExpression
+      })
       if (nextIso) {
         todo.dueAt = nextIso
         todo.remindAt = nextIso
@@ -500,10 +539,26 @@ export class DeskPulseStore extends EventEmitter {
     return this.data.todos
   }
 
+  getTodo(id: string): TodoItem | undefined {
+    return this.data.todos.find((t) => t.id === id)
+  }
+
   createTodo(input: CreateTodoInput): TodoItem {
     const nowIso = new Date().toISOString()
-    const dueAt = input.dueAt || undefined
+    const repeat: TodoRepeat = input.repeat ?? 'none'
+    const repeatIntervalMinutes =
+      repeat === 'interval'
+        ? Math.max(1, Math.min(10080, Math.round(input.repeatIntervalMinutes || 30)))
+        : undefined
+    const cronExpression = repeat === 'cron' ? input.cronExpression?.trim() || undefined : undefined
+
+    const initialAutoIso =
+      !input.remindAt && !input.dueAt
+        ? computeInitialScheduleDate({ repeat, repeatIntervalMinutes, cronExpression })
+        : undefined
+    const dueAt = input.dueAt || initialAutoIso || undefined
     const remindAt = input.remindAt || dueAt
+
     const item: TodoItem = {
       id: crypto.randomUUID(),
       title: input.title.trim().slice(0, 200),
@@ -511,8 +566,11 @@ export class DeskPulseStore extends EventEmitter {
       dueAt,
       remindAt,
       priority: input.priority ?? 'medium',
-      repeat: input.repeat ?? 'none',
+      repeat,
+      repeatIntervalMinutes,
+      cronExpression,
       completed: false,
+      script: normalizeScriptConfig(input.script),
       tags: Array.isArray(input.tags) ? input.tags.filter(Boolean).slice(0, 6) : [],
       createdAt: nowIso,
       updatedAt: nowIso
@@ -542,6 +600,58 @@ export class DeskPulseStore extends EventEmitter {
     }
     if (input.priority !== undefined) todo.priority = input.priority
     if (input.repeat !== undefined) todo.repeat = input.repeat
+    if (input.repeatIntervalMinutes !== undefined) {
+      todo.repeatIntervalMinutes =
+        input.repeatIntervalMinutes === null
+          ? undefined
+          : Math.max(1, Math.min(10080, Math.round(input.repeatIntervalMinutes)))
+    }
+    if (input.cronExpression !== undefined) {
+      todo.cronExpression = input.cronExpression ? input.cronExpression.trim() : undefined
+    }
+    if (todo.repeat !== 'interval') {
+      todo.repeatIntervalMinutes = undefined
+    } else if (!todo.repeatIntervalMinutes) {
+      todo.repeatIntervalMinutes = 30
+    }
+    if (todo.repeat !== 'cron') {
+      todo.cronExpression = undefined
+    }
+    // Auto-compute next trigger time when switching to cron/interval/hourly without explicit remindAt
+    if (
+      !todo.remindAt &&
+      (todo.repeat === 'cron' || todo.repeat === 'interval' || todo.repeat === 'hourly')
+    ) {
+      const computed = computeInitialScheduleDate({
+        repeat: todo.repeat,
+        repeatIntervalMinutes: todo.repeatIntervalMinutes,
+        cronExpression: todo.cronExpression
+      })
+      if (computed) {
+        todo.dueAt = computed
+        todo.remindAt = computed
+        todo.remindedAt = undefined
+      }
+    } else if (
+      todo.repeat === 'cron' &&
+      input.cronExpression !== undefined &&
+      input.remindAt === undefined &&
+      input.dueAt === undefined
+    ) {
+      const computed = computeInitialScheduleDate({
+        repeat: 'cron',
+        cronExpression: todo.cronExpression
+      })
+      if (computed) {
+        todo.dueAt = computed
+        todo.remindAt = computed
+        todo.remindedAt = undefined
+      }
+    }
+
+    if (input.script !== undefined) {
+      todo.script = input.script === null ? undefined : normalizeScriptConfig(input.script)
+    }
     if (input.tags !== undefined) todo.tags = input.tags.filter(Boolean).slice(0, 6)
 
     if (input.completed !== undefined) {
@@ -561,7 +671,76 @@ export class DeskPulseStore extends EventEmitter {
   markTodoReminded(id: string): void {
     const todo = this.data.todos.find((t) => t.id === id)
     if (!todo) return
-    todo.remindedAt = new Date().toISOString()
+    const nowIso = new Date().toISOString()
+    todo.remindedAt = nowIso
+    todo.lastTriggeredAt = nowIso
+    this.save()
+  }
+
+  advanceScheduledTodo(id: string): TodoItem | undefined {
+    const todo = this.data.todos.find((t) => t.id === id)
+    if (!todo) return undefined
+    const nowIso = new Date().toISOString()
+    todo.lastTriggeredAt = nowIso
+    if (todo.repeat !== 'none') {
+      const nextIso = computeNextScheduleDate(todo.remindAt ?? todo.dueAt ?? nowIso, {
+        repeat: todo.repeat,
+        repeatIntervalMinutes: todo.repeatIntervalMinutes,
+        cronExpression: todo.cronExpression
+      })
+      if (nextIso) {
+        todo.dueAt = nextIso
+        todo.remindAt = nextIso
+        todo.remindedAt = undefined
+        todo.updatedAt = nowIso
+        this.save()
+        return todo
+      }
+    }
+    todo.remindedAt = nowIso
+    todo.updatedAt = nowIso
+    this.save()
+    return todo
+  }
+
+  getScriptRuns(todoId?: string): ScriptRunRecord[] {
+    if (!todoId) return this.data.scriptRuns
+    return this.data.scriptRuns.filter((r) => r.todoId === todoId)
+  }
+
+  getScriptRun(id: string): ScriptRunRecord | undefined {
+    return this.data.scriptRuns.find((r) => r.id === id)
+  }
+
+  addScriptRun(run: ScriptRunRecord): ScriptRunRecord {
+    this.data.scriptRuns.unshift(run)
+    if (this.data.scriptRuns.length > MAX_SCRIPT_RUNS) {
+      this.data.scriptRuns = this.data.scriptRuns.slice(0, MAX_SCRIPT_RUNS)
+    }
+    this.save()
+    return run
+  }
+
+  updateScriptRun(id: string, patch: Partial<ScriptRunRecord>): ScriptRunRecord | undefined {
+    const idx = this.data.scriptRuns.findIndex((r) => r.id === id)
+    if (idx < 0) return undefined
+    const updated: ScriptRunRecord = {
+      ...this.data.scriptRuns[idx],
+      ...patch
+    }
+    this.data.scriptRuns[idx] = updated
+    this.save()
+    return updated
+  }
+
+  clearScriptRuns(todoId?: string): void {
+    if (todoId) {
+      this.data.scriptRuns = this.data.scriptRuns.filter(
+        (r) => r.todoId !== todoId || r.status === 'running'
+      )
+    } else {
+      this.data.scriptRuns = this.data.scriptRuns.filter((r) => r.status === 'running')
+    }
     this.save()
   }
 
