@@ -1,6 +1,6 @@
 import type { AccentPalette, AiConfig, AppSettings, NoteCategory, PetPresetId, WidgetPresetId } from './types'
 
-export const APP_VERSION = '0.2.1'
+export const APP_VERSION = '0.2.2'
 export const DEFAULT_GATEWAY_PORT = 47890
 export const OVERLAY_LAYOUT_VERSION = 2
 
