@@ -254,6 +254,29 @@ export interface OverlayQuadrant {
   vertical: 'top' | 'bottom'
 }
 
+export interface RemoteChannelConfig {
+  id: string
+  name: string
+  enabled: boolean
+  streamUrl: string
+  subscriber?: string
+  topics: string[]
+  authToken?: string
+  headers?: Record<string, string>
+}
+
+export interface RemoteChannelStatus {
+  id: string
+  name: string
+  enabled: boolean
+  state: 'disabled' | 'connecting' | 'connected' | 'reconnecting' | 'error'
+  streamUrl: string
+  observedIp?: string
+  lastEventId: number
+  lastConnectedAt?: string
+  lastError?: string
+}
+
 export interface AppSettings {
   displayMode: DisplayMode
   petPreset: PetPresetId
@@ -277,6 +300,8 @@ export interface AppSettings {
   overlayPosition?: OverlayPosition
   overlayLayoutVersion?: number
   ai: AiConfig
+  deviceId: string
+  remoteChannels: RemoteChannelConfig[]
 }
 
 export interface GatewayStatus {
@@ -297,6 +322,7 @@ export interface AppStateSnapshot {
   customBlueprints: CustomPetBlueprint[]
   callbackEchoes: CallbackEchoRecord[]
   gateway: GatewayStatus
+  remoteChannelStatuses: RemoteChannelStatus[]
   quadrant: OverlayQuadrant
   bubbleCollapsed: boolean
   bubblePlacement: 'above' | 'below' | 'left' | 'right'

@@ -68,6 +68,7 @@ export interface DeskPulseBridge {
   openDataDir: () => Promise<void>
   openExternal: (url: string) => Promise<boolean>
   triggerTestNotification: () => Promise<void>
+  reconnectChannels: (channelId?: string) => Promise<AppStateSnapshot>
   setOverlayInteractive: (interactive: boolean) => void
   setBubbleInteractive: (interactive: boolean) => void
   resizeBubble: (width: number, height: number) => void
@@ -95,6 +96,7 @@ const fallbackState: AppStateSnapshot = {
   customBlueprints: [],
   callbackEchoes: [],
   gateway: { running: false, host: '0.0.0.0', port: 47890, baseUrl: 'http://127.0.0.1:47890', lanUrls: [] },
+  remoteChannelStatuses: [],
   quadrant: { horizontal: 'right', vertical: 'bottom' },
   bubbleCollapsed: false,
   bubblePlacement: 'above',
@@ -205,6 +207,7 @@ export function getBridge(): DeskPulseBridge {
       return true
     },
     triggerTestNotification: async () => undefined,
+    reconnectChannels: async () => fallbackState,
     setOverlayInteractive: () => undefined,
     setBubbleInteractive: () => undefined,
     resizeBubble: () => undefined,

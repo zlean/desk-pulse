@@ -123,14 +123,45 @@ export class DeskPulseStore extends EventEmitter {
     try {
       if (fs.existsSync(this.statePath)) {
         const parsed = JSON.parse(fs.readFileSync(this.statePath, 'utf-8')) as Partial<PersistedData>
+        const rawSettings = (parsed.settings ?? {}) as Partial<AppSettings> & { hub?: unknown }
+        const { hub: _legacyHub, ...cleanRest } = rawSettings
+        const deviceId =
+          typeof cleanRest.deviceId === 'string' && cleanRest.deviceId.trim()
+            ? cleanRest.deviceId.trim()
+            : `dp-${crypto.randomUUID().slice(0, 12)}`
+        const remoteChannels = Array.isArray(cleanRest.remoteChannels)
+          ? cleanRest.remoteChannels
+              .filter((c) => c && typeof c.streamUrl === 'string')
+              .map((c) => ({
+                id: c.id?.trim() || `ch-${crypto.randomUUID().slice(0, 8)}`,
+                name: c.name?.trim() || '远端推送源',
+                enabled: c.enabled !== false,
+                streamUrl: c.streamUrl.trim(),
+                subscriber: c.subscriber?.trim() || '',
+                topics: Array.isArray(c.topics)
+                  ? c.topics.map((t) => String(t).trim()).filter(Boolean)
+                  : [],
+                authToken: c.authToken?.trim() || '',
+                headers:
+                  c.headers && typeof c.headers === 'object' && !Array.isArray(c.headers)
+                    ? Object.fromEntries(
+                        Object.entries(c.headers)
+                          .filter(([k, v]) => k.trim() && typeof v === 'string')
+                          .map(([k, v]) => [k.trim(), v.trim()])
+                      )
+                    : undefined
+              }))
+          : []
         return {
           settings: {
             ...DEFAULT_SETTINGS,
-            ...(parsed.settings ?? {}),
+            ...cleanRest,
             ai: {
               ...DEFAULT_AI_CONFIG,
-              ...(parsed.settings?.ai ?? {})
-            }
+              ...(cleanRest.ai ?? {})
+            },
+            deviceId,
+            remoteChannels
           },
           notifications: Array.isArray(parsed.notifications) ? parsed.notifications : [],
           todos: Array.isArray(parsed.todos) ? parsed.todos : [],
@@ -153,7 +184,9 @@ export class DeskPulseStore extends EventEmitter {
     const initial: PersistedData = {
       settings: {
         ...DEFAULT_SETTINGS,
-        gatewayToken: this.createToken()
+        gatewayToken: this.createToken(),
+        deviceId: `dp-${crypto.randomUUID().slice(0, 12)}`,
+        remoteChannels: []
       },
       notifications: [],
       todos: [
@@ -237,10 +270,37 @@ export class DeskPulseStore extends EventEmitter {
     const nextAi = patch.ai
       ? { ...DEFAULT_AI_CONFIG, ...(this.data.settings.ai ?? {}), ...patch.ai }
       : { ...DEFAULT_AI_CONFIG, ...(this.data.settings.ai ?? {}) }
+    const nextDeviceId =
+      patch.deviceId?.trim() ||
+      this.data.settings.deviceId?.trim() ||
+      `dp-${crypto.randomUUID().slice(0, 12)}`
+    const nextChannels = Array.isArray(patch.remoteChannels)
+      ? patch.remoteChannels.map((c) => ({
+          id: c.id?.trim() || `ch-${crypto.randomUUID().slice(0, 8)}`,
+          name: c.name?.trim() || '远端推送源',
+          enabled: c.enabled !== false,
+          streamUrl: String(c.streamUrl || '').trim(),
+          subscriber: c.subscriber?.trim() || '',
+          topics: Array.isArray(c.topics)
+            ? c.topics.map((t) => String(t).trim()).filter(Boolean)
+            : [],
+          authToken: c.authToken?.trim() || '',
+          headers:
+            c.headers && typeof c.headers === 'object' && !Array.isArray(c.headers)
+              ? Object.fromEntries(
+                  Object.entries(c.headers)
+                    .filter(([k, v]) => k.trim() && typeof v === 'string')
+                    .map(([k, v]) => [k.trim(), v.trim()])
+                )
+              : undefined
+        }))
+      : (this.data.settings.remoteChannels ?? [])
     this.data.settings = {
       ...this.data.settings,
       ...patch,
-      ai: nextAi
+      ai: nextAi,
+      deviceId: nextDeviceId,
+      remoteChannels: nextChannels
     }
     this.save()
     return this.getSettings()

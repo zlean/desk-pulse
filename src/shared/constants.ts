@@ -30,7 +30,9 @@ export const DEFAULT_SETTINGS: AppSettings = {
   gatewayAuthEnabled: false,
   globalShortcut: 'Alt+Shift+P',
   overlayLayoutVersion: OVERLAY_LAYOUT_VERSION,
-  ai: DEFAULT_AI_CONFIG
+  ai: DEFAULT_AI_CONFIG,
+  deviceId: '',
+  remoteChannels: []
 }
 
 export const ACCENT_TOKENS: Record<
@@ -200,5 +202,6 @@ export const IPC_CHANNELS = {
   REGENERATE_TOKEN: 'deskpulse:regenerate-token',
   OPEN_DATA_DIR: 'deskpulse:open-data-dir',
   OPEN_EXTERNAL: 'deskpulse:open-external',
-  TRIGGER_TEST_NOTIFICATION: 'deskpulse:trigger-test-notification'
+  TRIGGER_TEST_NOTIFICATION: 'deskpulse:trigger-test-notification',
+  CHANNELS_RECONNECT: 'deskpulse:channels-reconnect'
 } as const

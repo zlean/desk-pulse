@@ -19,6 +19,7 @@ import type {
 import { APP_VERSION, IPC_CHANNELS } from '@shared/constants'
 import { DeskPulseStore } from './store'
 import { GatewayServer } from './gateway'
+import { RemoteChannelManager } from './remoteChannels'
 import { DeskPulseScheduler } from './scheduler'
 import { WindowManager } from './windows'
 import { DeskPulseTray } from './tray'
@@ -27,6 +28,7 @@ import { generatePetBlueprint } from './ai3dService'
 
 let store: DeskPulseStore
 let gateway: GatewayServer
+let remoteChannels: RemoteChannelManager
 let scheduler: DeskPulseScheduler
 let windows: WindowManager
 let tray: DeskPulseTray
@@ -93,6 +95,7 @@ function buildSnapshot(): AppStateSnapshot {
     customBlueprints: store.getCustomBlueprints(),
     callbackEchoes: store.getCallbackEchoes(),
     gateway: gateway.getStatus(),
+    remoteChannelStatuses: remoteChannels ? remoteChannels.getStatuses() : [],
     quadrant: windows.getQuadrant(),
     bubbleCollapsed: windows.isBubbleCollapsed(),
     bubblePlacement: windows.getBubblePlacement(),
@@ -193,6 +196,13 @@ function setupIpc(): void {
       (patch.gatewayHost !== undefined && patch.gatewayHost !== prev.gatewayHost)
     ) {
       await gateway.start(next.gatewayPort, next.gatewayHost)
+    }
+    if (
+      patch.remoteChannels !== undefined ||
+      patch.deviceId !== undefined ||
+      (patch.gatewayPort !== undefined && patch.gatewayPort !== prev.gatewayPort)
+    ) {
+      remoteChannels?.syncFromSettings()
     }
 
     broadcastState()
@@ -408,6 +418,11 @@ function setupIpc(): void {
     triggerSampleNotification()
   })
 
+  ipcMain.handle(IPC_CHANNELS.CHANNELS_RECONNECT, (_e, channelId?: string) => {
+    remoteChannels?.reconnect(channelId)
+    return buildSnapshot()
+  })
+
   ipcMain.on(IPC_CHANNELS.OVERLAY_SET_INTERACTIVE, (_e, interactive: boolean) => {
     windows.setOverlayInteractive(Boolean(interactive))
   })
@@ -510,6 +525,7 @@ app.whenReady().then(async () => {
       : undefined
 
   gateway = new GatewayServer(store, () => broadcastState(), layoutDebugHandler)
+  remoteChannels = new RemoteChannelManager(store, gateway, () => broadcastState())
   scheduler = new DeskPulseScheduler(store)
   tray = new DeskPulseTray(store, {
     openDashboard: (tab) => windows.openDashboard(tab),
@@ -541,6 +557,7 @@ app.whenReady().then(async () => {
 
   setupIpc()
   await gateway.start()
+  remoteChannels.start()
   scheduler.start()
   tray.init()
   registerAppShortcut(store.getSettings().globalShortcut)
@@ -568,6 +585,7 @@ app.on('before-quit', async () => {
   windows?.setQuitting(true)
   windows?.detachScreenListeners()
   globalShortcut.unregisterAll()
+  remoteChannels?.stop()
   scheduler?.stop()
   tray?.destroy()
   await gateway?.stop()

@@ -3,8 +3,13 @@ import {
   Check,
   Code2,
   Copy,
+  Download,
+  Link2,
+  Pencil,
   Play,
+  Plus,
   Radio,
+  RefreshCw,
   Terminal,
   Trash2,
   Webhook
@@ -12,7 +17,8 @@ import {
 import type {
   AppStateSnapshot,
   InteractionType,
-  NotificationUrgency
+  NotificationUrgency,
+  RemoteChannelConfig
 } from '@shared/types'
 import { ACCENT_TOKENS } from '@shared/constants'
 import { getBridge } from '@renderer/lib/ipc'
@@ -22,12 +28,149 @@ interface IntegrationsViewProps {
   snapshot: AppStateSnapshot
 }
 
-type GuideTab = 'webhook' | 'sync' | 'mcp' | 'cli'
+type GuideTab = 'webhook' | 'sse' | 'sync' | 'mcp' | 'cli'
 
 export const IntegrationsView: React.FC<IntegrationsViewProps> = ({ snapshot }) => {
-  const { gateway, settings, callbackEchoes } = snapshot
+  const { gateway, settings, callbackEchoes, remoteChannelStatuses } = snapshot
   const bridge = useMemo(() => getBridge(), [])
   const palette = ACCENT_TOKENS[settings.accent] ?? ACCENT_TOKENS.iris
+
+  // Generic Remote SSE Channels management state
+  const channels = settings.remoteChannels ?? []
+  const statusMap = useMemo(
+    () => new Map((remoteChannelStatuses ?? []).map((s) => [s.id, s])),
+    [remoteChannelStatuses]
+  )
+  const [channelFormOpen, setChannelFormOpen] = useState(false)
+  const [editingChannelId, setEditingChannelId] = useState<string | null>(null)
+  const [chName, setChName] = useState('')
+  const [chUrl, setChUrl] = useState('')
+  const [chSubscriber, setChSubscriber] = useState('')
+  const [chTopics, setChTopics] = useState('')
+  const [chToken, setChToken] = useState('')
+  const [importOpen, setImportOpen] = useState(false)
+  const [importJsonText, setImportJsonText] = useState('')
+  const [channelFeedback, setChannelFeedback] = useState<{ ok: boolean; text: string } | null>(null)
+
+  const openAddChannel = (): void => {
+    setEditingChannelId(null)
+    setChName('')
+    setChUrl('')
+    setChSubscriber('')
+    setChTopics('')
+    setChToken('')
+    setImportOpen(false)
+    setChannelFeedback(null)
+    setChannelFormOpen(true)
+  }
+
+  const openEditChannel = (ch: RemoteChannelConfig): void => {
+    setEditingChannelId(ch.id)
+    setChName(ch.name)
+    setChUrl(ch.streamUrl)
+    setChSubscriber(ch.subscriber || '')
+    setChTopics((ch.topics || []).join(', '))
+    setChToken(ch.authToken || '')
+    setImportOpen(false)
+    setChannelFeedback(null)
+    setChannelFormOpen(true)
+  }
+
+  const persistChannels = async (nextList: RemoteChannelConfig[], okMsg: string): Promise<void> => {
+    await bridge.updateSettings({ remoteChannels: nextList })
+    setChannelFeedback({ ok: true, text: okMsg })
+  }
+
+  const saveChannelForm = async (): Promise<void> => {
+    setChannelFeedback(null)
+    const cleanUrl = chUrl.trim()
+    if (!cleanUrl) {
+      setChannelFeedback({ ok: false, text: '请填写远端 SSE 订阅地址（http:// 或 https://）' })
+      return
+    }
+    try {
+      const parsed = new URL(/^https?:\/\//i.test(cleanUrl) ? cleanUrl : `http://${cleanUrl}`)
+      if (!['http:', 'https:'].includes(parsed.protocol)) throw new Error('protocol')
+    } catch {
+      setChannelFeedback({ ok: false, text: 'SSE 订阅地址格式无效，请填写完整 http:// 或 https:// 地址' })
+      return
+    }
+    const topics = chTopics
+      .split(/[,，\s]+/)
+      .map((s) => s.trim())
+      .filter(Boolean)
+    const item: RemoteChannelConfig = {
+      id: editingChannelId || `ch-${crypto.randomUUID().slice(0, 8)}`,
+      name: chName.trim() || '远端推送频道',
+      enabled: true,
+      streamUrl: /^https?:\/\//i.test(cleanUrl) ? cleanUrl : `http://${cleanUrl}`,
+      subscriber: chSubscriber.trim() || undefined,
+      topics,
+      authToken: chToken.trim() || undefined
+    }
+    const nextList = editingChannelId
+      ? channels.map((c) => (c.id === editingChannelId ? { ...c, ...item } : c))
+      : [...channels, item]
+    await persistChannels(nextList, editingChannelId ? `已更新频道「${item.name}」并重连` : `已添加并订阅频道「${item.name}」`)
+    setChannelFormOpen(false)
+  }
+
+  const toggleChannelEnabled = async (id: string, enabled: boolean): Promise<void> => {
+    const nextList = channels.map((c) => (c.id === id ? { ...c, enabled } : c))
+    await persistChannels(nextList, enabled ? '已开启频道长连' : '已暂停频道连接')
+  }
+
+  const deleteChannel = async (id: string): Promise<void> => {
+    const target = channels.find((c) => c.id === id)
+    const nextList = channels.filter((c) => c.id !== id)
+    await persistChannels(nextList, `已移除频道「${target?.name || id}」`)
+  }
+
+  const handleImportJson = async (): Promise<void> => {
+    setChannelFeedback(null)
+    try {
+      const raw = JSON.parse(importJsonText.trim())
+      const arr = Array.isArray(raw) ? raw : [raw]
+      let nextList = [...channels]
+      let count = 0
+      for (const entry of arr) {
+        if (!entry || typeof entry !== 'object') continue
+        const url = String(entry.streamUrl || entry.url || '').trim()
+        if (!url) continue
+        const topics = Array.isArray(entry.topics)
+          ? entry.topics.map((t: unknown) => String(t).trim()).filter(Boolean)
+          : String(entry.topics || '')
+              .split(/[,，\s]+/)
+              .map((s) => s.trim())
+              .filter(Boolean)
+        const existingIdx = nextList.findIndex(
+          (c) => (entry.id && c.id === entry.id) || c.streamUrl === url
+        )
+        const normalized: RemoteChannelConfig = {
+          id: existingIdx >= 0 ? nextList[existingIdx].id : String(entry.id || `ch-${crypto.randomUUID().slice(0, 8)}`),
+          name: String(entry.name || '远端推送频道').trim(),
+          enabled: entry.enabled !== false,
+          streamUrl: url,
+          subscriber: entry.subscriber ? String(entry.subscriber).trim() : undefined,
+          topics,
+          authToken: entry.authToken ? String(entry.authToken).trim() : undefined,
+          headers: entry.headers && typeof entry.headers === 'object' ? entry.headers : undefined
+        }
+        if (existingIdx >= 0) nextList[existingIdx] = normalized
+        else nextList.push(normalized)
+        count++
+      }
+      if (count === 0) {
+        setChannelFeedback({ ok: false, text: '未识别到有效的 streamUrl 字段，请检查粘贴的 JSON' })
+        return
+      }
+      await persistChannels(nextList, `已导入并连接 ${count} 个远端推送频道`)
+      setImportJsonText('')
+      setImportOpen(false)
+    } catch {
+      setChannelFeedback({ ok: false, text: 'JSON 解析失败，请确认粘贴的是合法 JSON 对象或数组' })
+    }
+  }
 
   const echoUrl = `${gateway.baseUrl}/api/v1/debug/callback-echo`
 
@@ -215,6 +358,39 @@ ${authHeaderLine}  -d '{
       "metadata": { "orderId": "88412" }
     }
   }'`,
+    sse: `// DeskPulse 开放远端长连协议（出向 SSE · 免疫 Wi-Fi 换 IP 与入站防火墙）
+// 任意业务后端暴露一个标准 SSE 端点，推送与 /api/v1/notify 完全一致的 JSON 即可：
+// DeskPulse 连接时会自动附带 ?clientId=...&subscriber=...&topics=...&since=...&port=47890
+
+res.writeHead(200, {
+  'Content-Type': 'text/event-stream; charset=utf-8',
+  'Cache-Control': 'no-cache',
+  'Connection': 'keep-alive'
+});
+
+// 1. 可选握手事件（告知客户端当前观测到的内网 IP 与最新位点）
+res.write(\`event: connected\\ndata: \${JSON.stringify({ ok: true, observedIp: req.socket.remoteAddress, latestEventId: 100 })}\\n\\n\`);
+
+// 2. 推送通知气泡（直接复用 POST /api/v1/notify 的完整 JSON 结构）
+res.write(\`id: 101\\nevent: notify\\ndata: \${JSON.stringify({
+  source: 'MyServer',
+  title: '线上发布确认',
+  message: '新版本已就绪，是否立即发布？',
+  urgency: 'high',
+  links: [{ label: '查看详情', url: 'http://10.x.x.x/deploy/101' }],
+  interaction: {
+    type: 'actions_with_input',
+    inputPlaceholder: '可选：补充说明...',
+    actions: [
+      { id: 'approve', label: '立即发布', style: 'primary' },
+      { id: 'cancel', label: '暂缓', style: 'secondary' }
+    ]
+  },
+  callback: { url: 'http://10.x.x.x/api/deskpulse/callback', metadata: { id: 101 } }
+})}\\n\\n\`);
+
+// 3. 每 20 秒发一次心跳注释保持连接活跃
+setInterval(() => res.write(': ping\\n\\n'), 20000);`,
     sync: `# 同步阻塞等待：HTTP 请求会保持连接，直到用户在桌宠上点击或回复后直接返回结果 JSON
 curl -X POST ${gateway.baseUrl}/api/v1/notify \\
   -H "Content-Type: application/json" \\
@@ -266,7 +442,7 @@ node cli/deskpulse.mjs note add${cliExtra} "会议纪要：接口已联调通过
           开放接入与回调调试台
         </h1>
         <p className="mt-1 text-[13px]" style={{ color: 'var(--dp-text-secondary)' }}>
-          支持 HTTP Webhook 异步回调、同步阻塞等待、MCP Server 直连 AI 工具以及命令行 CLI 四种接入方式。
+          支持入站 HTTP Webhook、远端多频道出向 SSE 订阅（Wi-Fi 换 IP 自动重连）、同步阻塞等待、MCP Server 与 CLI 五种通用接入方式。
         </p>
       </div>
 
@@ -357,6 +533,392 @@ node cli/deskpulse.mjs note add${cliExtra} "会议纪要：接口已联调通过
           {copiedKey === 'baseurl' ? <Check className="h-3.5 w-3.5 text-emerald-400" /> : <Copy className="h-3.5 w-3.5" />}
           复制推送接口地址
         </button>
+      </div>
+
+      {/* Generic Remote SSE Push Channels Card */}
+      <div className="dp-glass-card rounded-3xl p-5 space-y-4">
+        <div className="flex flex-wrap items-center justify-between gap-3">
+          <div className="flex items-start gap-3">
+            <div
+              className="flex h-10 w-10 shrink-0 items-center justify-center rounded-xl"
+              style={{
+                background: channels.some((c) => statusMap.get(c.id)?.state === 'connected')
+                  ? 'rgba(16,185,129,0.16)'
+                  : 'rgba(99,102,241,0.14)',
+                color: channels.some((c) => statusMap.get(c.id)?.state === 'connected')
+                  ? '#34D399'
+                  : palette.primary
+              }}
+            >
+              <Link2 className="h-5 w-5" />
+            </div>
+            <div>
+              <div className="flex flex-wrap items-center gap-2">
+                <h2 className="text-sm font-semibold" style={{ color: 'var(--dp-text-primary)' }}>
+                  远端推送频道订阅（出向 SSE · 多系统通用）
+                </h2>
+                <span
+                  className="rounded-full px-2 py-0.5 text-[10.5px] font-medium"
+                  style={{
+                    background: 'var(--dp-bg-input)',
+                    color: 'var(--dp-text-secondary)'
+                  }}
+                >
+                  {channels.filter((c) => statusMap.get(c.id)?.state === 'connected').length} / {channels.length} 在线
+                </span>
+              </div>
+              <p className="mt-0.5 text-xs" style={{ color: 'var(--dp-text-muted)' }}>
+                主动出向订阅任意内网/公网服务推送流，无需固定本机 IP 或开放入站端口；Wi-Fi 换 IP 或休眠唤醒自动重连并补拉漏推，直接复用标准通知 JSON 协议。
+              </p>
+            </div>
+          </div>
+
+          <div className="flex flex-wrap items-center gap-2">
+            {channels.length > 0 && (
+              <button
+                type="button"
+                onClick={() => void bridge.reconnectChannels()}
+                className="inline-flex cursor-pointer items-center gap-1 rounded-xl border px-2.5 py-1.5 text-xs font-medium transition hover:brightness-110"
+                style={{
+                  borderColor: 'var(--dp-border-strong)',
+                  background: 'var(--dp-bg-input)',
+                  color: 'var(--dp-text-primary)'
+                }}
+              >
+                <RefreshCw className="h-3.5 w-3.5" />
+                全部重连
+              </button>
+            )}
+            <button
+              type="button"
+              onClick={() => {
+                setChannelFormOpen(false)
+                setChannelFeedback(null)
+                setImportOpen((v) => !v)
+              }}
+              className="inline-flex cursor-pointer items-center gap-1 rounded-xl border px-2.5 py-1.5 text-xs font-medium transition hover:brightness-110"
+              style={{
+                borderColor: 'var(--dp-border-strong)',
+                background: 'var(--dp-bg-input)',
+                color: 'var(--dp-text-primary)'
+              }}
+            >
+              <Download className="h-3.5 w-3.5" />
+              导入 JSON
+            </button>
+            <button
+              type="button"
+              onClick={openAddChannel}
+              className="inline-flex cursor-pointer items-center gap-1 rounded-xl px-3 py-1.5 text-xs font-semibold text-white transition hover:brightness-110"
+              style={{ background: palette.primary }}
+            >
+              <Plus className="h-3.5 w-3.5" />
+              新增订阅频道
+            </button>
+          </div>
+        </div>
+
+        {/* Quick JSON Import Box */}
+        {importOpen && (
+          <div
+            className="rounded-2xl border p-4 space-y-2.5"
+            style={{ borderColor: 'var(--dp-border-strong)', background: 'var(--dp-bg-input)' }}
+          >
+            <div className="text-xs font-medium" style={{ color: 'var(--dp-text-primary)' }}>
+              粘贴外部系统提供的通用频道 JSON（支持单个对象或数组，自动按地址去重更新）
+            </div>
+            <textarea
+              rows={4}
+              value={importJsonText}
+              onChange={(e) => setImportJsonText(e.target.value)}
+              placeholder={`{\n  "name": "系统名称",\n  "streamUrl": "http://10.x.x.x:port/stream",\n  "subscriber": "你的标识（可选）",\n  "topics": ["tag1", "tag2"]\n}`}
+              className="w-full rounded-xl border px-3 py-2 font-mono text-xs outline-none"
+              style={{
+                borderColor: 'var(--dp-border)',
+                background: 'var(--dp-bg-surface)',
+                color: 'var(--dp-text-primary)'
+              }}
+            />
+            <div className="flex justify-end gap-2">
+              <button
+                type="button"
+                onClick={() => setImportOpen(false)}
+                className="cursor-pointer rounded-xl border px-3 py-1.5 text-xs"
+                style={{ borderColor: 'var(--dp-border)', color: 'var(--dp-text-secondary)' }}
+              >
+                取消
+              </button>
+              <button
+                type="button"
+                onClick={() => void handleImportJson()}
+                className="cursor-pointer rounded-xl px-3.5 py-1.5 text-xs font-semibold text-white"
+                style={{ background: palette.primary }}
+              >
+                导入并连接
+              </button>
+            </div>
+          </div>
+        )}
+
+        {/* Add / Edit Channel Form */}
+        {channelFormOpen && (
+          <div
+            className="rounded-2xl border p-4 space-y-3"
+            style={{ borderColor: 'var(--dp-border-strong)', background: 'var(--dp-bg-input)' }}
+          >
+            <div className="text-xs font-semibold" style={{ color: 'var(--dp-text-primary)' }}>
+              {editingChannelId ? '编辑远端推送频道' : '新增远端推送频道'}
+            </div>
+            <div className="grid grid-cols-1 gap-3 md:grid-cols-12">
+              <div className="md:col-span-4">
+                <label className="mb-1 block text-[11px]" style={{ color: 'var(--dp-text-muted)' }}>
+                  频道名称
+                </label>
+                <input
+                  type="text"
+                  value={chName}
+                  onChange={(e) => setChName(e.target.value)}
+                  placeholder="如：发布告警 / 业务系统"
+                  className="w-full rounded-xl border px-3 py-1.5 text-xs outline-none"
+                  style={{
+                    borderColor: 'var(--dp-border)',
+                    background: 'var(--dp-bg-surface)',
+                    color: 'var(--dp-text-primary)'
+                  }}
+                />
+              </div>
+              <div className="md:col-span-8">
+                <label className="mb-1 block text-[11px]" style={{ color: 'var(--dp-text-muted)' }}>
+                  SSE 订阅地址（支持内网 / 公网）
+                </label>
+                <input
+                  type="text"
+                  value={chUrl}
+                  onChange={(e) => setChUrl(e.target.value)}
+                  placeholder="http://10.x.x.x:3780/events"
+                  className="w-full rounded-xl border px-3 py-1.5 font-mono text-xs outline-none"
+                  style={{
+                    borderColor: 'var(--dp-border)',
+                    background: 'var(--dp-bg-surface)',
+                    color: 'var(--dp-text-primary)'
+                  }}
+                />
+              </div>
+              <div className="md:col-span-4">
+                <label className="mb-1 block text-[11px]" style={{ color: 'var(--dp-text-muted)' }}>
+                  订阅者标识（可选，按人过滤）
+                </label>
+                <input
+                  type="text"
+                  value={chSubscriber}
+                  onChange={(e) => setChSubscriber(e.target.value)}
+                  placeholder="姓名 / 用户名 / 工号"
+                  className="w-full rounded-xl border px-3 py-1.5 text-xs outline-none"
+                  style={{
+                    borderColor: 'var(--dp-border)',
+                    background: 'var(--dp-bg-surface)',
+                    color: 'var(--dp-text-primary)'
+                  }}
+                />
+              </div>
+              <div className="md:col-span-4">
+                <label className="mb-1 block text-[11px]" style={{ color: 'var(--dp-text-muted)' }}>
+                  订阅标签 Topics（可选，逗号分隔）
+                </label>
+                <input
+                  type="text"
+                  value={chTopics}
+                  onChange={(e) => setChTopics(e.target.value)}
+                  placeholder="如：alert, deploy 或 ALL"
+                  className="w-full rounded-xl border px-3 py-1.5 text-xs outline-none"
+                  style={{
+                    borderColor: 'var(--dp-border)',
+                    background: 'var(--dp-bg-surface)',
+                    color: 'var(--dp-text-primary)'
+                  }}
+                />
+              </div>
+              <div className="md:col-span-4">
+                <label className="mb-1 block text-[11px]" style={{ color: 'var(--dp-text-muted)' }}>
+                  鉴权 Bearer Token（可选）
+                </label>
+                <input
+                  type="password"
+                  value={chToken}
+                  onChange={(e) => setChToken(e.target.value)}
+                  placeholder="留空则不带 Authorization 头"
+                  className="w-full rounded-xl border px-3 py-1.5 font-mono text-xs outline-none"
+                  style={{
+                    borderColor: 'var(--dp-border)',
+                    background: 'var(--dp-bg-surface)',
+                    color: 'var(--dp-text-primary)'
+                  }}
+                />
+              </div>
+            </div>
+            <div className="flex justify-end gap-2">
+              <button
+                type="button"
+                onClick={() => setChannelFormOpen(false)}
+                className="cursor-pointer rounded-xl border px-3 py-1.5 text-xs"
+                style={{ borderColor: 'var(--dp-border)', color: 'var(--dp-text-secondary)' }}
+              >
+                取消
+              </button>
+              <button
+                type="button"
+                onClick={() => void saveChannelForm()}
+                className="cursor-pointer rounded-xl px-3.5 py-1.5 text-xs font-semibold text-white"
+                style={{ background: palette.primary }}
+              >
+                保存并连接
+              </button>
+            </div>
+          </div>
+        )}
+
+        {channelFeedback && (
+          <div
+            className="rounded-xl border px-3 py-2 text-xs"
+            style={{
+              borderColor: channelFeedback.ok ? 'rgba(16,185,129,0.35)' : 'rgba(244,63,94,0.35)',
+              background: channelFeedback.ok ? 'rgba(16,185,129,0.1)' : 'rgba(244,63,94,0.1)',
+              color: channelFeedback.ok ? '#34D399' : '#FB7185'
+            }}
+          >
+            {channelFeedback.text}
+          </div>
+        )}
+
+        {/* Subscribed Channels List */}
+        {channels.length === 0 ? (
+          <div
+            className="rounded-2xl border border-dashed px-4 py-5 text-center text-xs"
+            style={{ borderColor: 'var(--dp-border-strong)', color: 'var(--dp-text-muted)' }}
+          >
+            尚未订阅任何远端推送频道。点击右上角「新增订阅频道」或「导入 JSON」即可接入任意支持 SSE 的内网/公网服务（Wi-Fi 换 IP 自动无感重连）。
+          </div>
+        ) : (
+          <div className="space-y-2.5">
+            {channels.map((ch) => {
+              const st = statusMap.get(ch.id)
+              const state = st?.state ?? (ch.enabled ? 'connecting' : 'disabled')
+              return (
+                <div
+                  key={ch.id}
+                  className="flex flex-wrap items-center justify-between gap-3 rounded-2xl border px-3.5 py-3"
+                  style={{ borderColor: 'var(--dp-border)', background: 'var(--dp-bg-input)' }}
+                >
+                  <div className="min-w-0 flex-1">
+                    <div className="flex flex-wrap items-center gap-2">
+                      <span className="text-xs font-semibold" style={{ color: 'var(--dp-text-primary)' }}>
+                        {ch.name}
+                      </span>
+                      <span
+                        className="rounded-full px-2 py-0.5 text-[10.5px] font-medium"
+                        style={{
+                          background:
+                            state === 'connected'
+                              ? 'rgba(16,185,129,0.16)'
+                              : state === 'connecting' || state === 'reconnecting'
+                                ? 'rgba(245,158,11,0.16)'
+                                : state === 'error'
+                                  ? 'rgba(244,63,94,0.16)'
+                                  : 'var(--dp-bg-surface)',
+                          color:
+                            state === 'connected'
+                              ? '#34D399'
+                              : state === 'connecting' || state === 'reconnecting'
+                                ? '#FBBF24'
+                                : state === 'error'
+                                  ? '#FB7185'
+                                  : 'var(--dp-text-muted)'
+                        }}
+                      >
+                        {state === 'connected'
+                          ? `🟢 已连接${st?.observedIp ? ` · ${st.observedIp}` : ''}`
+                          : state === 'connecting'
+                            ? '🟡 连接中...'
+                            : state === 'reconnecting'
+                              ? '🟡 自动重连中...'
+                              : state === 'error'
+                                ? '🔴 异常'
+                                : '已暂停'}
+                      </span>
+                      {ch.subscriber && (
+                        <span
+                          className="rounded-md px-1.5 py-0.5 text-[10.5px]"
+                          style={{ background: 'var(--dp-bg-surface)', color: 'var(--dp-text-secondary)' }}
+                        >
+                          @{ch.subscriber}
+                        </span>
+                      )}
+                      {ch.topics.map((t) => (
+                        <span
+                          key={t}
+                          className="rounded-md px-1.5 py-0.5 font-mono text-[10.5px]"
+                          style={{ background: palette.soft, color: palette.primary }}
+                        >
+                          #{t}
+                        </span>
+                      ))}
+                    </div>
+                    <div className="mt-1 truncate font-mono text-[11px]" style={{ color: 'var(--dp-text-muted)' }}>
+                      {ch.streamUrl}
+                      {st && st.lastEventId >= 0 ? ` · 位点 #${st.lastEventId}` : ''}
+                    </div>
+                    {st?.lastError && (
+                      <div className="mt-1 text-[11px] text-rose-400">{st.lastError}</div>
+                    )}
+                  </div>
+
+                  <div className="flex shrink-0 items-center gap-1.5">
+                    <label className="inline-flex cursor-pointer items-center gap-1 text-[11px]" style={{ color: 'var(--dp-text-secondary)' }}>
+                      <input
+                        type="checkbox"
+                        checked={ch.enabled}
+                        onChange={(e) => void toggleChannelEnabled(ch.id, e.target.checked)}
+                        className="h-3.5 w-3.5 accent-indigo-500"
+                      />
+                      启用
+                    </label>
+                    <button
+                      type="button"
+                      onClick={() => void bridge.reconnectChannels(ch.id)}
+                      className="cursor-pointer rounded-lg border p-1.5 transition hover:brightness-125"
+                      style={{ borderColor: 'var(--dp-border)', color: 'var(--dp-text-secondary)' }}
+                      title="立即重连"
+                    >
+                      <RefreshCw className="h-3.5 w-3.5" />
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => openEditChannel(ch)}
+                      className="cursor-pointer rounded-lg border p-1.5 transition hover:brightness-125"
+                      style={{ borderColor: 'var(--dp-border)', color: 'var(--dp-text-secondary)' }}
+                      title="编辑频道"
+                    >
+                      <Pencil className="h-3.5 w-3.5" />
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => void deleteChannel(ch.id)}
+                      className="cursor-pointer rounded-lg border p-1.5 text-rose-400 transition hover:bg-rose-500/10"
+                      style={{ borderColor: 'var(--dp-border)' }}
+                      title="移除频道"
+                    >
+                      <Trash2 className="h-3.5 w-3.5" />
+                    </button>
+                  </div>
+                </div>
+              )
+            })}
+          </div>
+        )}
+
+        <div className="font-mono text-[11px]" style={{ color: 'var(--dp-text-muted)' }}>
+          本机设备标识 (clientId)：{settings.deviceId || '自动生成'}
+        </div>
       </div>
 
       {/* Live Push Playground + Live Callback Echo Receiver */}
@@ -660,7 +1222,7 @@ node cli/deskpulse.mjs note add${cliExtra} "会议纪要：接口已联调通过
           <div className="flex items-center gap-2">
             <Code2 className="h-4 w-4" style={{ color: palette.secondary }} />
             <h2 className="text-sm font-semibold" style={{ color: 'var(--dp-text-primary)' }}>
-              四种接入方式快速复制
+              五种接入方式快速复制
             </h2>
           </div>
 
@@ -668,6 +1230,7 @@ node cli/deskpulse.mjs note add${cliExtra} "会议纪要：接口已联调通过
             {(
               [
                 { id: 'webhook', label: 'HTTP Webhook 回调' },
+                { id: 'sse', label: '远端长连 (SSE)' },
                 { id: 'sync', label: '同步阻塞等待' },
                 { id: 'mcp', label: 'MCP Server (AI 工具)' },
                 { id: 'cli', label: '命令行 CLI' }

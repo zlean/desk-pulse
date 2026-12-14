@@ -41,7 +41,7 @@ function lanPriority(ip: string): number {
   return 5
 }
 
-function detectLanUrls(port: number): string[] {
+export function detectLanUrls(port: number): string[] {
   const ips: string[] = []
   const nets = os.networkInterfaces()
   for (const entries of Object.values(nets)) {
@@ -95,6 +95,19 @@ export class GatewayServer {
         void this.deliverCallback(item.id)
       }
     })
+  }
+
+  refreshLanUrls(): string[] {
+    const nextLanUrls = this.status.host === '0.0.0.0' ? detectLanUrls(this.status.port) : []
+    const changed = nextLanUrls.join(',') !== (this.status.lanUrls || []).join(',')
+    this.status = {
+      ...this.status,
+      lanUrls: nextLanUrls
+    }
+    if (changed) {
+      this.onStatusChange()
+    }
+    return nextLanUrls
   }
 
   getStatus(): GatewayStatus {
@@ -350,6 +363,7 @@ export class GatewayServer {
       // Health
       if (method === 'GET' && pathname === '/api/v1/health') {
         const settings = this.store.getSettings()
+        this.refreshLanUrls()
         this.sendJson(res, 200, {
           ok: true,
           name: 'DeskPulse',

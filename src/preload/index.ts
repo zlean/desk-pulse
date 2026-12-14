@@ -69,6 +69,7 @@ export interface DeskPulseBridge {
   openDataDir: () => Promise<void>
   openExternal: (url: string) => Promise<boolean>
   triggerTestNotification: () => Promise<void>
+  reconnectChannels: (channelId?: string) => Promise<AppStateSnapshot>
   setOverlayInteractive: (interactive: boolean) => void
   setBubbleInteractive: (interactive: boolean) => void
   resizeBubble: (width: number, height: number) => void
@@ -133,6 +134,7 @@ const api: DeskPulseBridge = {
   openDataDir: () => ipcRenderer.invoke(IPC_CHANNELS.OPEN_DATA_DIR),
   openExternal: (url) => ipcRenderer.invoke(IPC_CHANNELS.OPEN_EXTERNAL, url),
   triggerTestNotification: () => ipcRenderer.invoke(IPC_CHANNELS.TRIGGER_TEST_NOTIFICATION),
+  reconnectChannels: (channelId) => ipcRenderer.invoke(IPC_CHANNELS.CHANNELS_RECONNECT, channelId),
   setOverlayInteractive: (interactive) =>
     ipcRenderer.send(IPC_CHANNELS.OVERLAY_SET_INTERACTIVE, interactive),
   setBubbleInteractive: (interactive) =>
