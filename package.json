@@ -1,6 +1,6 @@
 {
   "name": "desk-pulse",
-  "version": "0.2.0",
+  "version": "0.2.1",
   "desktopName": "deskpulse.desktop",
   "description": "Cross-platform interactive 3D desktop companion, liquid-glass widget, strong notification gateway (Webhook/Sync/MCP/CLI), and Todo reminder assistant.",
   "main": "./out/main/index.js",
