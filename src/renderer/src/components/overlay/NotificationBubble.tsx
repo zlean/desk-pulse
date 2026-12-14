@@ -468,8 +468,9 @@ export const NotificationBubble: React.FC<NotificationBubbleProps> = ({
                     key={act.id}
                     type="button"
                     disabled={submitting}
+                    title={act.shortcut ? `${act.label} (快捷键 ${act.shortcut})` : act.label}
                     onClick={() => void submitAction(act)}
-                    className={`flex flex-1 min-w-[82px] cursor-pointer items-center justify-center gap-1.5 rounded-xl px-3 py-2 text-xs font-semibold transition active:scale-[0.97] disabled:opacity-50 ${getActionButtonClass(
+                    className={`flex grow shrink-0 max-w-full cursor-pointer items-center justify-center gap-1 rounded-xl px-2.5 py-2 text-xs font-semibold whitespace-nowrap transition active:scale-[0.97] disabled:opacity-50 ${getActionButtonClass(
                       effectiveStyle
                     )}`}
                     style={
@@ -487,9 +488,9 @@ export const NotificationBubble: React.FC<NotificationBubbleProps> = ({
                           : undefined
                     }
                   >
-                    <span className="truncate">{act.label}</span>
+                    <span className="min-w-0 truncate">{act.label}</span>
                     {act.shortcut && (
-                      <kbd className="rounded bg-black/20 px-1 py-0.2 text-[9.5px] font-mono opacity-75">
+                      <kbd className="shrink-0 rounded bg-black/20 px-1 py-0.2 text-[9.5px] font-mono opacity-75">
                         {act.shortcut}
                       </kbd>
                     )}
