@@ -110,6 +110,13 @@ export class DeskPulseScheduler {
         { id: 'rerun_script', label: '重跑脚本', style: 'secondary' }
       ]
     }
+    if (autoAdvanced || todo.repeat !== 'none') {
+      return [
+        { id: 'ack', label: '知道了', style: 'success' },
+        { id: 'snooze_10', label: '10分钟后', style: 'secondary' },
+        { id: 'snooze_30', label: '30分钟后', style: 'secondary' }
+      ]
+    }
     return [
       { id: 'todo_complete', label: '已完成', style: 'success' },
       { id: 'snooze_10', label: '10分钟后', style: 'secondary' },
@@ -234,18 +241,24 @@ export class DeskPulseScheduler {
     const urgency = this.getTodoUrgency(todo)
 
     if (!hasScript) {
+      const autoAdvanced = isScheduledTick && todo.repeat !== 'none'
       if (isScheduledTick) {
-        this.store.markTodoReminded(todo.id)
+        if (autoAdvanced) {
+          this.store.advanceScheduledTodo(todo.id)
+          this.store.supersedePendingTodoReminders(todo.id)
+        } else {
+          this.store.markTodoReminded(todo.id)
+        }
       }
       const notif = this.store.createNotification({
-        source: 'Todo 提醒',
+        source: todo.repeat !== 'none' ? '周期提醒' : 'Todo 提醒',
         title: todo.title,
         message: todo.notes || '你设定的待办提醒时间已到，请及时处理。',
         urgency,
         todoId: todo.id,
         interaction: {
           type: 'single_select',
-          actions: this.buildTodoActions(todo, false, false)
+          actions: this.buildTodoActions(todo, autoAdvanced, false)
         }
       })
       return { ok: true, todoId: todo.id, notificationId: notif.id }

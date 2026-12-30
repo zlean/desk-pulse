@@ -244,17 +244,28 @@ export const TodosView: React.FC<TodosViewProps> = ({ snapshot }) => {
         return
       }
       const manualDueIso = manualDue ? new Date(manualDue).toISOString() : undefined
-      const mergedItems = parsed.items.map((it) =>
-        it.kind === 'todo'
-          ? {
-              ...it,
-              remindAt: it.remindAt || manualDueIso,
-              priority: it.priority !== 'medium' ? it.priority : priority,
-              repeat: it.repeat && it.repeat !== 'none' ? it.repeat : repeat,
-              content: it.content || notes.trim() || undefined
-            }
-          : it
-      )
+      const fallbackIntervalNum = Number.parseInt(intervalMinutes.trim(), 10)
+      const mergedItems = parsed.items.map((it) => {
+        if (it.kind !== 'todo') return it
+        const aiHasRepeat = Boolean(it.repeat && it.repeat !== 'none')
+        const effectiveRepeat = aiHasRepeat ? it.repeat! : repeat
+        return {
+          ...it,
+          remindAt: it.remindAt || manualDueIso,
+          priority: it.priority !== 'medium' ? it.priority : priority,
+          repeat: effectiveRepeat,
+          repeatIntervalMinutes:
+            effectiveRepeat === 'interval'
+              ? it.repeatIntervalMinutes ??
+                (Number.isFinite(fallbackIntervalNum) ? fallbackIntervalNum : 30)
+              : undefined,
+          cronExpression:
+            effectiveRepeat === 'cron'
+              ? it.cronExpression ?? (cronExpression.trim() || undefined)
+              : undefined,
+          content: it.content || notes.trim() || undefined
+        }
+      })
       const res = await bridge.commitParsedItems(mergedItems)
       setQuickText('')
       setNotes('')
@@ -689,8 +700,8 @@ export const TodosView: React.FC<TodosViewProps> = ({ snapshot }) => {
                     type="text"
                     value={cronExpression}
                     onChange={(e) => setCronExpression(e.target.value)}
-                    placeholder="分 时 日 月 周，例如：0 9 * * 1-5"
-                    className="w-56 rounded-xl border px-3 py-1.5 font-mono text-xs outline-none"
+                    placeholder="分 时 日 月 周，多条用 ; 分隔，如：0,30 10-17 * * *; 0 18 * * *"
+                    className="w-80 max-w-full rounded-xl border px-3 py-1.5 font-mono text-xs outline-none"
                     style={{
                       borderColor:
                         cronValidation && !cronValidation.valid
@@ -1243,8 +1254,8 @@ export const TodosView: React.FC<TodosViewProps> = ({ snapshot }) => {
                             onChange={(e) =>
                               setEditing({ ...editing, cronExpression: e.target.value })
                             }
-                            placeholder="0 9 * * 1-5"
-                            className="w-56 rounded-xl border px-3 py-1.5 font-mono text-xs outline-none"
+                            placeholder="分 时 日 月 周，多条用 ; 分隔"
+                            className="w-80 max-w-full rounded-xl border px-3 py-1.5 font-mono text-xs outline-none"
                             style={{
                               borderColor:
                                 editCronValidation && !editCronValidation.valid

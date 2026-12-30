@@ -146,8 +146,15 @@ function triggerSampleNotification(): void {
   const baseUrl = gateway.getStatus().baseUrl
   store.createNotification({
     source: 'DeskPulse 演示',
-    title: '生产环境发布审批',
-    message: '服务 api-gateway v2.4.0 构建与集成测试已全部通过，查看 [发布变更清单](https://github.com) 后请确认是否立即灰度发布？',
+    title: '生产环境发布审批 · api-gateway',
+    message: [
+      '服务 **`api-gateway` v2.4.0** 构建与回归验证已全部通过：',
+      '- [x] 单元测试与集成测试 `128 / 128` 通过',
+      '- [x] 灰度镜像构建完成，详见 [发布变更清单](https://github.com)',
+      '- [ ] 等待你确认是否立即执行灰度发布',
+      '',
+      '> 变更亮点：优化连接池回收策略，P99 延迟下降 **23%**。'
+    ].join('\n'),
     links: [{ label: '打开部署流水线', url: 'https://github.com' }],
     urgency: 'high',
     interaction: {
@@ -366,6 +373,8 @@ function setupIpc(): void {
             remindAt: item.remindAt,
             priority: item.priority ?? 'medium',
             repeat: item.repeat ?? 'none',
+            repeatIntervalMinutes: item.repeatIntervalMinutes,
+            cronExpression: item.cronExpression,
             tags: item.tags ?? []
           })
           todosCreated++

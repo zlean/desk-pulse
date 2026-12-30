@@ -25,7 +25,11 @@ import type {
   UpdateTodoInput
 } from '@shared/types'
 import { DEFAULT_AI_CONFIG, DEFAULT_SETTINGS } from '@shared/constants'
-import { computeInitialScheduleDate, computeNextScheduleDate } from '@shared/schedule'
+import {
+  computeInitialScheduleDate,
+  computeNextScheduleDate,
+  normalizeCronExpression
+} from '@shared/schedule'
 
 interface PersistedData {
   settings: AppSettings
@@ -550,7 +554,10 @@ export class DeskPulseStore extends EventEmitter {
       repeat === 'interval'
         ? Math.max(1, Math.min(10080, Math.round(input.repeatIntervalMinutes || 30)))
         : undefined
-    const cronExpression = repeat === 'cron' ? input.cronExpression?.trim() || undefined : undefined
+    const cronExpression =
+      repeat === 'cron' && input.cronExpression?.trim()
+        ? normalizeCronExpression(input.cronExpression)
+        : undefined
 
     const initialAutoIso =
       !input.remindAt && !input.dueAt
@@ -607,7 +614,9 @@ export class DeskPulseStore extends EventEmitter {
           : Math.max(1, Math.min(10080, Math.round(input.repeatIntervalMinutes)))
     }
     if (input.cronExpression !== undefined) {
-      todo.cronExpression = input.cronExpression ? input.cronExpression.trim() : undefined
+      todo.cronExpression = input.cronExpression?.trim()
+        ? normalizeCronExpression(input.cronExpression)
+        : undefined
     }
     if (todo.repeat !== 'interval') {
       todo.repeatIntervalMinutes = undefined
@@ -677,17 +686,52 @@ export class DeskPulseStore extends EventEmitter {
     this.save()
   }
 
+  supersedePendingTodoReminders(todoId: string): void {
+    const nowIso = new Date().toISOString()
+    let changed = false
+    for (const item of this.data.notifications) {
+      if (item.status === 'pending' && item.todoId === todoId && !item.scriptRunId) {
+        item.status = 'dismissed'
+        item.response = {
+          outcome: 'dismissed',
+          respondedAt: nowIso
+        }
+        changed = true
+      }
+    }
+    if (changed) {
+      this.save()
+    }
+  }
+
   advanceScheduledTodo(id: string): TodoItem | undefined {
     const todo = this.data.todos.find((t) => t.id === id)
     if (!todo) return undefined
-    const nowIso = new Date().toISOString()
+    const nowMs = Date.now()
+    const nowIso = new Date(nowMs).toISOString()
     todo.lastTriggeredAt = nowIso
     if (todo.repeat !== 'none') {
-      const nextIso = computeNextScheduleDate(todo.remindAt ?? todo.dueAt ?? nowIso, {
-        repeat: todo.repeat,
-        repeatIntervalMinutes: todo.repeatIntervalMinutes,
-        cronExpression: todo.cronExpression
-      })
+      // If this trigger came from a snooze while the next regular occurrence (`dueAt`) is still in the future,
+      // restore `remindAt` to that upcoming occurrence instead of advancing past it.
+      if (todo.dueAt && todo.remindAt && todo.dueAt !== todo.remindAt) {
+        const dueMs = new Date(todo.dueAt).getTime()
+        if (!Number.isNaN(dueMs) && dueMs > nowMs) {
+          todo.remindAt = todo.dueAt
+          todo.remindedAt = undefined
+          todo.updatedAt = nowIso
+          this.save()
+          return todo
+        }
+      }
+      const nextIso = computeNextScheduleDate(
+        todo.dueAt ?? todo.remindAt ?? nowIso,
+        {
+          repeat: todo.repeat,
+          repeatIntervalMinutes: todo.repeatIntervalMinutes,
+          cronExpression: todo.cronExpression
+        },
+        nowMs
+      )
       if (nextIso) {
         todo.dueAt = nextIso
         todo.remindAt = nextIso

@@ -1,8 +1,6 @@
 import type { TodoRepeat } from './types'
 
-export interface ParsedCron {
-  valid: boolean
-  error?: string
+export interface ParsedCronSegment {
   minutes: Set<number>
   hours: Set<number>
   daysOfMonth: Set<number>
@@ -10,6 +8,39 @@ export interface ParsedCron {
   daysOfWeek: Set<number>
   domWildcard: boolean
   dowWildcard: boolean
+}
+
+export interface ParsedCron extends ParsedCronSegment {
+  valid: boolean
+  error?: string
+  segments: ParsedCronSegment[]
+}
+
+const MAX_CRON_SEGMENTS = 12
+
+function createEmptyCron(error?: string): ParsedCron {
+  const empty = new Set<number>()
+  return {
+    valid: false,
+    error,
+    minutes: empty,
+    hours: empty,
+    daysOfMonth: empty,
+    months: empty,
+    daysOfWeek: empty,
+    domWildcard: false,
+    dowWildcard: false,
+    segments: []
+  }
+}
+
+export function normalizeCronExpression(raw: string): string {
+  return raw
+    .replace(/；/g, ';')
+    .split(';')
+    .map((part) => part.trim().replace(/\s+/g, ' '))
+    .join('; ')
+    .trim()
 }
 
 function parseCronField(
@@ -88,76 +119,124 @@ function parseCronField(
   return { values, wildcard: token === '*' }
 }
 
-/**
- * Parses a standard 5-field cron expression: `minute hour day-of-month month day-of-week`
- * Example: `0 9 * * 1-5` (09:00 on weekdays), `*\/15 * * * *` (every 15 minutes).
- */
-export function parseCronExpression(expression: string): ParsedCron {
-  const empty = new Set<number>()
-  const clean = expression.trim()
-  if (!clean) {
-    return {
-      valid: false,
-      error: '请输入 5 段 Cron 表达式（分 时 日 月 周）',
-      minutes: empty,
-      hours: empty,
-      daysOfMonth: empty,
-      months: empty,
-      daysOfWeek: empty,
-      domWildcard: false,
-      dowWildcard: false
-    }
-  }
-
-  const fields = clean.split(/\s+/)
+function parseSingleCronSegment(
+  cleanSegment: string
+): { segment?: ParsedCronSegment; error?: string } {
+  const fields = cleanSegment.split(/\s+/)
   if (fields.length !== 5) {
     return {
-      valid: false,
-      error: 'Cron 必须包含 5 个字段：分 时 日 月 周（例如 0 9 * * 1-5）',
-      minutes: empty,
-      hours: empty,
-      daysOfMonth: empty,
-      months: empty,
-      daysOfWeek: empty,
-      domWildcard: false,
-      dowWildcard: false
+      error: '每段 Cron 必须包含 5 个字段：分 时 日 月 周（例如 0 9 * * 1-5）'
     }
   }
 
   const minRes = parseCronField(fields[0], 0, 59)
-  if (!minRes.values) return { valid: false, error: `分钟字段：${minRes.error}`, minutes: empty, hours: empty, daysOfMonth: empty, months: empty, daysOfWeek: empty, domWildcard: false, dowWildcard: false }
+  if (!minRes.values) return { error: `分钟字段：${minRes.error}` }
 
   const hrRes = parseCronField(fields[1], 0, 23)
-  if (!hrRes.values) return { valid: false, error: `小时字段：${hrRes.error}`, minutes: empty, hours: empty, daysOfMonth: empty, months: empty, daysOfWeek: empty, domWildcard: false, dowWildcard: false }
+  if (!hrRes.values) return { error: `小时字段：${hrRes.error}` }
 
   const domRes = parseCronField(fields[2], 1, 31)
-  if (!domRes.values) return { valid: false, error: `日期字段：${domRes.error}`, minutes: empty, hours: empty, daysOfMonth: empty, months: empty, daysOfWeek: empty, domWildcard: false, dowWildcard: false }
+  if (!domRes.values) return { error: `日期字段：${domRes.error}` }
 
   const monRes = parseCronField(fields[3], 1, 12)
-  if (!monRes.values) return { valid: false, error: `月份字段：${monRes.error}`, minutes: empty, hours: empty, daysOfMonth: empty, months: empty, daysOfWeek: empty, domWildcard: false, dowWildcard: false }
+  if (!monRes.values) return { error: `月份字段：${monRes.error}` }
 
   const dowRes = parseCronField(fields[4], 0, 7, true)
-  if (!dowRes.values) return { valid: false, error: `星期字段：${dowRes.error}`, minutes: empty, hours: empty, daysOfMonth: empty, months: empty, daysOfWeek: empty, domWildcard: false, dowWildcard: false }
+  if (!dowRes.values) return { error: `星期字段：${dowRes.error}` }
 
   return {
-    valid: true,
-    minutes: minRes.values,
-    hours: hrRes.values,
-    daysOfMonth: domRes.values,
-    months: monRes.values,
-    daysOfWeek: dowRes.values,
-    domWildcard: domRes.wildcard,
-    dowWildcard: dowRes.wildcard
+    segment: {
+      minutes: minRes.values,
+      hours: hrRes.values,
+      daysOfMonth: domRes.values,
+      months: monRes.values,
+      daysOfWeek: dowRes.values,
+      domWildcard: domRes.wildcard,
+      dowWildcard: dowRes.wildcard
+    }
   }
 }
 
 /**
- * Computes the next strict-future ISO timestamp matching a 5-field cron expression.
+ * Parses a standard 5-field cron expression (`minute hour day-of-month month day-of-week`),
+ * or multiple 5-field cron expressions separated by `;` (e.g. `0,30 10-17 * * *; 0 18 * * *`).
  */
-export function computeNextCronDate(expression: string, fromMs = Date.now()): string | undefined {
-  const parsed = parseCronExpression(expression)
-  if (!parsed.valid) return undefined
+export function parseCronExpression(expression: string): ParsedCron {
+  const clean = expression.replace(/；/g, ';').trim()
+  if (!clean) {
+    return createEmptyCron('请输入 5 段 Cron 表达式（分 时 日 月 周），多条规则可用 ; 分隔')
+  }
 
+  const rawSegments = clean.split(';')
+  if (rawSegments.length > MAX_CRON_SEGMENTS) {
+    return createEmptyCron(`最多支持 ${MAX_CRON_SEGMENTS} 段组合 Cron 表达式`)
+  }
+
+  const segments: ParsedCronSegment[] = []
+  for (let i = 0; i < rawSegments.length; i++) {
+    const segText = rawSegments[i].trim()
+    if (!segText) {
+      return createEmptyCron(
+        rawSegments.length > 1
+          ? `第 ${i + 1} 段 Cron 不能为空（请删除多余的分号）`
+          : '请输入 5 段 Cron 表达式（分 时 日 月 周）'
+      )
+    }
+    const res = parseSingleCronSegment(segText)
+    if (!res.segment) {
+      return createEmptyCron(
+        rawSegments.length > 1 ? `第 ${i + 1} 段：${res.error}` : res.error
+      )
+    }
+    segments.push(res.segment)
+  }
+
+  const first = segments[0]
+  const unionSet = (pick: (s: ParsedCronSegment) => Set<number>): Set<number> => {
+    if (segments.length === 1) return pick(first)
+    const out = new Set<number>()
+    for (const s of segments) {
+      for (const v of pick(s)) out.add(v)
+    }
+    return out
+  }
+
+  return {
+    valid: true,
+    minutes: unionSet((s) => s.minutes),
+    hours: unionSet((s) => s.hours),
+    daysOfMonth: unionSet((s) => s.daysOfMonth),
+    months: unionSet((s) => s.months),
+    daysOfWeek: unionSet((s) => s.daysOfWeek),
+    domWildcard: segments.every((s) => s.domWildcard),
+    dowWildcard: segments.every((s) => s.dowWildcard),
+    segments
+  }
+}
+
+function matchesCronSegment(date: Date, segment: ParsedCronSegment): boolean {
+  const month = date.getMonth() + 1
+  if (!segment.months.has(month)) return false
+
+  const dom = date.getDate()
+  const dow = date.getDay()
+  const dayMatches =
+    !segment.domWildcard && !segment.dowWildcard
+      ? segment.daysOfMonth.has(dom) || segment.daysOfWeek.has(dow)
+      : segment.daysOfMonth.has(dom) && segment.daysOfWeek.has(dow)
+  if (!dayMatches) return false
+
+  return segment.hours.has(date.getHours()) && segment.minutes.has(date.getMinutes())
+}
+
+export function isDateMatchingCron(date: Date, expression: string): boolean {
+  if (Number.isNaN(date.getTime())) return false
+  const parsed = parseCronExpression(expression)
+  if (!parsed.valid) return false
+  return parsed.segments.some((seg) => matchesCronSegment(date, seg))
+}
+
+function computeNextSegmentCronDate(segment: ParsedCronSegment, fromMs: number): number | undefined {
   const cursor = new Date(fromMs)
   cursor.setSeconds(0, 0)
   cursor.setMinutes(cursor.getMinutes() + 1)
@@ -168,7 +247,7 @@ export function computeNextCronDate(expression: string, fromMs = Date.now()): st
   while (cursor.getFullYear() <= maxYear && iterations < 50000) {
     iterations++
     const month = cursor.getMonth() + 1
-    if (!parsed.months.has(month)) {
+    if (!segment.months.has(month)) {
       cursor.setMonth(cursor.getMonth() + 1, 1)
       cursor.setHours(0, 0, 0, 0)
       continue
@@ -177,9 +256,9 @@ export function computeNextCronDate(expression: string, fromMs = Date.now()): st
     const dom = cursor.getDate()
     const dow = cursor.getDay()
     const dayMatches =
-      !parsed.domWildcard && !parsed.dowWildcard
-        ? parsed.daysOfMonth.has(dom) || parsed.daysOfWeek.has(dow)
-        : parsed.daysOfMonth.has(dom) && parsed.daysOfWeek.has(dow)
+      !segment.domWildcard && !segment.dowWildcard
+        ? segment.daysOfMonth.has(dom) || segment.daysOfWeek.has(dow)
+        : segment.daysOfMonth.has(dom) && segment.daysOfWeek.has(dow)
 
     if (!dayMatches) {
       cursor.setDate(cursor.getDate() + 1)
@@ -188,21 +267,151 @@ export function computeNextCronDate(expression: string, fromMs = Date.now()): st
     }
 
     const hour = cursor.getHours()
-    if (!parsed.hours.has(hour)) {
+    if (!segment.hours.has(hour)) {
       cursor.setHours(hour + 1, 0, 0, 0)
       continue
     }
 
     const minute = cursor.getMinutes()
-    if (!parsed.minutes.has(minute)) {
+    if (!segment.minutes.has(minute)) {
       cursor.setMinutes(minute + 1, 0, 0)
       continue
     }
 
-    return cursor.toISOString()
+    return cursor.getTime()
   }
 
   return undefined
+}
+
+/**
+ * Computes the next strict-future ISO timestamp matching a 5-field (or `;`-combined) cron expression.
+ */
+export function computeNextCronDate(expression: string, fromMs = Date.now()): string | undefined {
+  const parsed = parseCronExpression(expression)
+  if (!parsed.valid) return undefined
+
+  let bestMs: number | undefined
+  for (const segment of parsed.segments) {
+    const candidate = computeNextSegmentCronDate(segment, fromMs)
+    if (candidate !== undefined && (bestMs === undefined || candidate < bestMs)) {
+      bestMs = candidate
+    }
+  }
+  return bestMs !== undefined ? new Date(bestMs).toISOString() : undefined
+}
+
+function formatCronMinutesField(minutes: number[]): string {
+  const sorted = Array.from(new Set(minutes)).sort((a, b) => a - b)
+  if (sorted.length === 60) return '*'
+  if (sorted.length >= 4 && sorted[0] === 0) {
+    const step = sorted[1] - sorted[0]
+    if (
+      step > 1 &&
+      60 % step === 0 &&
+      sorted.length === 60 / step &&
+      sorted.every((v, idx) => v === idx * step)
+    ) {
+      return `*/${step}`
+    }
+  }
+  return sorted.join(',')
+}
+
+function formatCronNumberList(values: number[]): string {
+  const sorted = Array.from(new Set(values)).sort((a, b) => a - b)
+  const ranges: string[] = []
+  let i = 0
+  while (i < sorted.length) {
+    let j = i
+    while (j + 1 < sorted.length && sorted[j + 1] === sorted[j] + 1) {
+      j++
+    }
+    if (j - i >= 2) {
+      ranges.push(`${sorted[i]}-${sorted[j]}`)
+    } else if (j === i + 1) {
+      ranges.push(`${sorted[i]},${sorted[j]}`)
+    } else {
+      ranges.push(String(sorted[i]))
+    }
+    i = j + 1
+  }
+  return ranges.join(',')
+}
+
+export interface TimeWindowCronParams {
+  startHour: number
+  startMinute?: number
+  endHour: number
+  endMinute?: number
+  stepMinutes: number
+  daysOfWeek?: string
+}
+
+/**
+ * Builds an exact (single or `;`-combined) 5-field cron expression covering all slots
+ * from `startHour:startMinute` through `endHour:endMinute` (inclusive) every `stepMinutes`.
+ * Example: 10:00..18:00 every 30 min -> `0,30 10-17 * * *; 0 18 * * *`
+ */
+export function buildCronForTimeWindow(params: TimeWindowCronParams): string | undefined {
+  const startH = Math.round(params.startHour)
+  const startM = Math.round(params.startMinute ?? 0)
+  const endH = Math.round(params.endHour)
+  const endM = Math.round(params.endMinute ?? 0)
+  const step = Math.round(params.stepMinutes)
+  const dow = (params.daysOfWeek || '*').trim() || '*'
+
+  if (
+    startH < 0 ||
+    startH > 23 ||
+    startM < 0 ||
+    startM > 59 ||
+    endH < 0 ||
+    endH > 24 ||
+    endM < 0 ||
+    endM > 59 ||
+    (endH === 24 && endM > 0) ||
+    step < 1 ||
+    step > 720
+  ) {
+    return undefined
+  }
+
+  const startTotal = startH * 60 + startM
+  const endTotal = endH * 60 + endM
+  if (endTotal < startTotal) return undefined
+
+  const minutesByHour = new Map<number, number[]>()
+  for (let t = startTotal; t <= endTotal; t += step) {
+    const h = t === 1440 ? 0 : Math.floor(t / 60)
+    const m = t === 1440 ? 0 : t % 60
+    const list = minutesByHour.get(h)
+    if (list) list.push(m)
+    else minutesByHour.set(h, [m])
+  }
+
+  if (minutesByHour.size === 0) return undefined
+
+  // Group hours that share the exact same minute pattern so the resulting cron stays compact
+  const hoursByMinExpr = new Map<string, number[]>()
+  for (const [hour, mins] of minutesByHour.entries()) {
+    const minExpr = formatCronMinutesField(mins)
+    const list = hoursByMinExpr.get(minExpr)
+    if (list) list.push(hour)
+    else hoursByMinExpr.set(minExpr, [hour])
+  }
+
+  const parts = Array.from(hoursByMinExpr.entries())
+    .map(([minExpr, hours]) => ({
+      firstHour: Math.min(...hours),
+      expr: `${minExpr} ${formatCronNumberList(hours)} * * ${dow}`
+    }))
+    .sort((a, b) => a.firstHour - b.firstHour)
+    .map((p) => p.expr)
+
+  if (parts.length === 0 || parts.length > MAX_CRON_SEGMENTS) return undefined
+  const combined = parts.join('; ')
+  return parseCronExpression(combined).valid ? combined : undefined
 }
 
 export interface ScheduleRepeatOptions {

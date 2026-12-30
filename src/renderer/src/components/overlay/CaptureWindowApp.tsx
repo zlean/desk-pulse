@@ -6,6 +6,7 @@ import {
   CheckSquare,
   Loader2,
   Pin,
+  Repeat,
   Sparkles,
   StickyNote,
   Trash2,
@@ -13,6 +14,7 @@ import {
 } from 'lucide-react'
 import type { AiParsedItem, AppStateSnapshot } from '@shared/types'
 import { ACCENT_TOKENS, NOTE_CATEGORY_META } from '@shared/constants'
+import { formatRepeatSummary } from '@shared/schedule'
 import { getBridge } from '@renderer/lib/ipc'
 import { formatScheduleTime } from '@renderer/lib/time'
 import { playSuccessSound } from '@renderer/lib/sound'
@@ -284,6 +286,20 @@ export const CaptureWindowApp: React.FC<CaptureWindowAppProps> = ({ snapshot }) 
                         >
                           <Calendar className="h-2.5 w-2.5" />
                           {formatScheduleTime(item.remindAt)}
+                        </span>
+                      )}
+
+                      {item.kind === 'todo' && item.repeat && item.repeat !== 'none' && (
+                        <span
+                          className="inline-flex items-center gap-1 rounded-full px-2 py-0.5 text-[10.5px] font-medium"
+                          style={{ background: 'var(--dp-accent-soft)', color: palette.secondary }}
+                        >
+                          <Repeat className="h-2.5 w-2.5" />
+                          {formatRepeatSummary({
+                            repeat: item.repeat,
+                            repeatIntervalMinutes: item.repeatIntervalMinutes,
+                            cronExpression: item.cronExpression
+                          })}
                         </span>
                       )}
 

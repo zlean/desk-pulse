@@ -305,6 +305,8 @@ export interface AiParsedItem {
   remindAt?: string
   priority?: TodoPriority
   repeat?: TodoRepeat
+  repeatIntervalMinutes?: number
+  cronExpression?: string
   category?: NoteCategory
   tags?: string[]
 }
