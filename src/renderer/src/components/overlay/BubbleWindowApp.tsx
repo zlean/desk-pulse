@@ -19,10 +19,19 @@ const SHADOW_PAD = 20
  */
 export const BubbleWindowApp: React.FC<BubbleWindowAppProps> = ({ snapshot }) => {
   const { settings, notifications, bubbleCollapsed } = snapshot
-  const pendingNotifications = useMemo(
-    () => notifications.filter((n) => n.status === 'pending'),
-    [notifications]
-  )
+  const pendingNotifications = useMemo(() => {
+    const nowMs = Date.now()
+    const dnd = settings.dnd
+    const dndActive = Boolean(
+      dnd?.enabled && (!dnd.until || new Date(dnd.until).getTime() > nowMs)
+    )
+    return notifications.filter((n) => {
+      if (n.status !== 'pending') return false
+      if (n.snoozeUntil && new Date(n.snoozeUntil).getTime() > nowMs) return false
+      if (dndActive && !(n.urgency === 'urgent' && dnd?.allowUrgent !== false)) return false
+      return true
+    })
+  }, [notifications, settings.dnd])
 
   const [activeId, setActiveId] = useState<string | null>(
     () => pendingNotifications[0]?.id ?? null
@@ -151,9 +160,11 @@ export const BubbleWindowApp: React.FC<BubbleWindowAppProps> = ({ snapshot }) =>
             key={activeNotification.id}
             item={activeNotification}
             scriptRun={activeScriptRun}
+            aiConfig={settings.ai}
             index={activeIdx}
             total={pendingNotifications.length}
             accent={settings.accent}
+            onCollapse={() => bridge.setBubbleCollapsed(true)}
             onPrev={() => {
               const prevIdx = (activeIdx - 1 + pendingNotifications.length) % pendingNotifications.length
               setActiveId(pendingNotifications[prevIdx]?.id ?? null)

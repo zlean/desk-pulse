@@ -49,6 +49,7 @@
   --dp-border: rgba(255, 255, 255, 0.09);
   --dp-border-strong: rgba(255, 255, 255, 0.16);
   --dp-border-specular: rgba(255, 255, 255, 0.24);
+  --dp-hover-bg: rgba(255, 255, 255, 0.1);
 
   --dp-text-primary: #f4f7ff;
   --dp-text-secondary: #b4c0d8;
@@ -95,6 +96,7 @@
   --dp-border: rgba(15, 23, 42, 0.08);
   --dp-border-strong: rgba(15, 23, 42, 0.14);
   --dp-border-specular: rgba(255, 255, 255, 0.95);
+  --dp-hover-bg: rgba(15, 23, 42, 0.07);
 
   --dp-text-primary: #0f172a;
   --dp-text-secondary: #475569;

@@ -4,6 +4,7 @@ import type {
   AiParseResult,
   AppSettings,
   AppStateSnapshot,
+  AppUpdateInfo,
   CreateNoteInput,
   CreateNotificationInput,
   CreateTodoInput,
@@ -80,6 +81,9 @@ export interface DeskPulseBridge {
   openExternal: (url: string) => Promise<boolean>
   triggerTestNotification: () => Promise<void>
   reconnectChannels: (channelId?: string) => Promise<AppStateSnapshot>
+  checkUpdates: () => Promise<AppUpdateInfo>
+  exportBackup: () => Promise<{ ok: boolean; filePath?: string; error?: string }>
+  importBackup: () => Promise<{ ok: boolean; error?: string; summary?: string }>
   setOverlayInteractive: (interactive: boolean) => void
   setBubbleInteractive: (interactive: boolean) => void
   resizeBubble: (width: number, height: number) => void
@@ -228,6 +232,9 @@ export function getBridge(): DeskPulseBridge {
     },
     triggerTestNotification: async () => undefined,
     reconnectChannels: async () => fallbackState,
+    checkUpdates: async () => ({ currentVersion: APP_VERSION, hasUpdate: false }),
+    exportBackup: async () => ({ ok: false, error: 'Browser preview mode' }),
+    importBackup: async () => ({ ok: false, error: 'Browser preview mode' }),
     setOverlayInteractive: () => undefined,
     setBubbleInteractive: () => undefined,
     resizeBubble: () => undefined,

@@ -661,7 +661,7 @@ export const TodoScriptEditor: React.FC<TodoScriptEditorProps> = ({
                             type="checkbox"
                             checked={draft.notifyOnFailure}
                             onChange={(e) => update({ notifyOnFailure: e.target.checked })}
-                            className="accent-indigo-500"
+                            style={{ accentColor: palette.primary }}
                           />
                           <span>脚本执行失败/超时时发紧急告警</span>
                         </label>
@@ -673,7 +673,7 @@ export const TodoScriptEditor: React.FC<TodoScriptEditorProps> = ({
                             type="checkbox"
                             checked={draft.notifyOnComplete}
                             onChange={(e) => update({ notifyOnComplete: e.target.checked })}
-                            className="accent-indigo-500"
+                            style={{ accentColor: palette.primary }}
                           />
                           <span>执行成功后额外推送输出通知</span>
                         </label>

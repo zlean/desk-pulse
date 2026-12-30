@@ -1,6 +1,6 @@
 import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import { AnimatePresence, motion } from 'framer-motion'
-import { CheckSquare, LayoutDashboard, Sparkles, Volume2, VolumeX } from 'lucide-react'
+import { BellOff, LayoutDashboard, Moon, Sparkles, Volume2, VolumeX } from 'lucide-react'
 import type { AppStateSnapshot } from '@shared/types'
 import { ACCENT_TOKENS } from '@shared/constants'
 import { getBridge } from '@renderer/lib/ipc'
@@ -20,12 +20,24 @@ interface OverlayAppProps {
  */
 export const OverlayApp: React.FC<OverlayAppProps> = ({ snapshot }) => {
   const { settings, notifications, todos, customBlueprints, bubbleCollapsed } = snapshot
-  const pendingNotifications = useMemo(
-    () => notifications.filter((n) => n.status === 'pending'),
-    [notifications]
-  )
+  const dndActive = useMemo(() => {
+    const dnd = settings.dnd
+    if (!dnd?.enabled) return false
+    if (dnd.until && new Date(dnd.until).getTime() <= Date.now()) return false
+    return true
+  }, [settings.dnd])
+
+  const pendingNotifications = useMemo(() => {
+    const nowMs = Date.now()
+    return notifications.filter((n) => {
+      if (n.status !== 'pending') return false
+      if (n.snoozeUntil && new Date(n.snoozeUntil).getTime() > nowMs) return false
+      return true
+    })
+  }, [notifications])
 
   const [hovered, setHovered] = useState(false)
+  const [dockTip, setDockTip] = useState<string | null>(null)
   const [happyPulse, setHappyPulse] = useState(0)
   const [isHappy, setIsHappy] = useState(false)
 
@@ -40,17 +52,33 @@ export const OverlayApp: React.FC<OverlayAppProps> = ({ snapshot }) => {
   const bridge = useMemo(() => getBridge(), [])
   const palette = ACCENT_TOKENS[settings.accent] ?? ACCENT_TOKENS.iris
 
-  // Play chime & bounce pet when brand-new pending notifications arrive
+  // Cleanup timers on unmount
+  useEffect(() => {
+    return () => {
+      if (happyTimerRef.current) window.clearTimeout(happyTimerRef.current)
+      if (tapTimerRef.current) window.clearTimeout(tapTimerRef.current)
+    }
+  }, [])
+
+  // Play chime & bounce pet when brand-new pending notifications arrive (respects DND)
   useEffect(() => {
     const newOnes = pendingNotifications.filter((n) => !seenNotifIdsRef.current.has(n.id))
     if (newOnes.length > 0) {
       for (const n of newOnes) seenNotifIdsRef.current.add(n.id)
-      setHappyPulse((p) => p + 1)
-      if (settings.soundEnabled) {
-        playNotificationChime(newOnes[0].urgency, settings.soundVolume)
+      if (seenNotifIdsRef.current.size > 300) {
+        const activeIds = new Set(pendingNotifications.map((n) => n.id))
+        seenNotifIdsRef.current = activeIds
+      }
+      const allowUrgent = settings.dnd?.allowUrgent !== false
+      const firstAudible = newOnes.find((n) => !dndActive || (n.urgency === 'urgent' && allowUrgent))
+      if (firstAudible) {
+        setHappyPulse((p) => p + 1)
+        if (settings.soundEnabled) {
+          playNotificationChime(firstAudible.urgency, settings.soundVolume)
+        }
       }
     }
-  }, [pendingNotifications, settings.soundEnabled, settings.soundVolume])
+  }, [pendingNotifications, settings.soundEnabled, settings.soundVolume, dndActive, settings.dnd?.allowUrgent])
 
   const syncInteractive = useCallback(
     (next: boolean) => {
@@ -192,7 +220,10 @@ export const OverlayApp: React.FC<OverlayAppProps> = ({ snapshot }) => {
             transition={{ type: 'spring', stiffness: 360, damping: 26 }}
             data-interactive="true"
             onMouseEnter={() => setHovered(true)}
-            onMouseLeave={() => setHovered(false)}
+            onMouseLeave={() => {
+              setHovered(false)
+              setDockTip(null)
+            }}
             onPointerDown={onCompanionPointerDown}
             onDoubleClick={() => {
               if (tapTimerRef.current) {
@@ -203,6 +234,22 @@ export const OverlayApp: React.FC<OverlayAppProps> = ({ snapshot }) => {
             }}
             className="group relative flex flex-col items-center cursor-grab active:cursor-grabbing"
           >
+            {/* DND Quiet Badge */}
+            {dndActive && (
+              <div
+                className="pointer-events-none absolute top-1 left-2 z-20 flex h-5 items-center gap-1 rounded-full border px-1.5 text-[9.5px] font-semibold shadow-md backdrop-blur-md"
+                style={{
+                  borderColor: 'rgba(167,139,250,0.4)',
+                  background: 'rgba(15,23,42,0.82)',
+                  color: '#C4B5FD'
+                }}
+                title="勿扰模式已开启"
+              >
+                <Moon className="h-2.5 w-2.5" />
+                <span>勿扰</span>
+              </div>
+            )}
+
             {/* Unread Counter Badge (click to expand/collapse bubble) */}
             {pendingNotifications.length > 0 && (
               <motion.button
@@ -250,11 +297,12 @@ export const OverlayApp: React.FC<OverlayAppProps> = ({ snapshot }) => {
                   urgency={activeNotification?.urgency}
                   pulseTrigger={happyPulse}
                   globalGaze
+                  powerSaveFps={settings.powerSaveFps}
                 />
               </div>
             )}
 
-            {/* Minimal Frosted Hover Micro-Dock */}
+            {/* Minimal Frosted Hover Micro-Dock with Custom Floating Tooltip */}
             <motion.div
               initial={false}
               animate={{
@@ -263,55 +311,97 @@ export const OverlayApp: React.FC<OverlayAppProps> = ({ snapshot }) => {
                 pointerEvents: hovered ? 'auto' : 'none'
               }}
               transition={{ duration: 0.16 }}
-              className="dp-glass-pill -mt-1 flex items-center gap-1 rounded-full px-1.5 py-1"
+              onMouseLeave={() => setDockTip(null)}
+              className="dp-glass-pill relative -mt-1 flex items-center gap-1 rounded-full px-1.5 py-1"
             >
+              <AnimatePresence>
+                {hovered && dockTip && (
+                  <motion.div
+                    key={dockTip}
+                    initial={{ opacity: 0, y: 3, scale: 0.96 }}
+                    animate={{ opacity: 1, y: 0, scale: 1 }}
+                    exit={{ opacity: 0, y: 2, scale: 0.96 }}
+                    transition={{ duration: 0.12 }}
+                    className="pointer-events-none absolute bottom-full left-1/2 z-30 mb-1.5 -translate-x-1/2 whitespace-nowrap rounded-lg border px-2 py-1 text-[10.5px] font-medium shadow-lg backdrop-blur-md"
+                    style={{
+                      borderColor: 'var(--dp-border-strong)',
+                      background: 'var(--dp-bg-elevated)',
+                      color: 'var(--dp-text-primary)'
+                    }}
+                  >
+                    {dockTip}
+                  </motion.div>
+                )}
+              </AnimatePresence>
+
               <button
                 type="button"
+                aria-label="AI 快捷速记"
+                onMouseEnter={() => setDockTip('AI 快捷速记')}
+                onFocus={() => setDockTip('AI 快捷速记')}
                 onClick={(e) => {
                   e.stopPropagation()
                   void bridge.openCapture()
                 }}
-                className="flex h-6 w-6 cursor-pointer items-center justify-center rounded-full transition hover:bg-white/12"
+                className="flex h-6 w-6 cursor-pointer items-center justify-center rounded-full transition hover:bg-[var(--dp-hover-bg)]"
                 style={{ color: palette.secondary }}
-                title={`AI 速记待办/笔记 (${settings.globalShortcut})`}
               >
                 <Sparkles className="h-3.5 w-3.5" />
               </button>
               <button
                 type="button"
+                aria-label="打开主控台"
+                onMouseEnter={() => setDockTip('打开主控台')}
+                onFocus={() => setDockTip('打开主控台')}
                 onClick={(e) => {
                   e.stopPropagation()
                   void bridge.openDashboard()
                 }}
-                className="flex h-6 w-6 cursor-pointer items-center justify-center rounded-full transition hover:bg-white/12"
+                className="flex h-6 w-6 cursor-pointer items-center justify-center rounded-full transition hover:bg-[var(--dp-hover-bg)]"
                 style={{ color: 'var(--dp-text-primary)' }}
-                title="打开控制台（也可双击挂件）"
               >
                 <LayoutDashboard className="h-3.5 w-3.5" />
               </button>
               <button
                 type="button"
+                aria-label={dndActive ? '关闭勿扰模式' : '开启 1 小时勿扰'}
+                onMouseEnter={() => setDockTip(dndActive ? '关闭勿扰模式' : '开启 1 小时勿扰')}
+                onFocus={() => setDockTip(dndActive ? '关闭勿扰模式' : '开启 1 小时勿扰')}
                 onClick={(e) => {
                   e.stopPropagation()
-                  void bridge.openDashboard('todos')
+                  const nextTip = dndActive ? '开启 1 小时勿扰' : '关闭勿扰模式'
+                  setDockTip(nextTip)
+                  void bridge.updateSettings({
+                    dnd: dndActive
+                      ? { ...settings.dnd, enabled: false, until: undefined }
+                      : {
+                          ...settings.dnd,
+                          enabled: true,
+                          until: new Date(Date.now() + 60 * 60_000).toISOString()
+                        }
+                  })
                 }}
-                className="flex h-6 w-6 cursor-pointer items-center justify-center rounded-full transition hover:bg-white/12"
-                style={{ color: 'var(--dp-text-primary)' }}
-                title="待办与提醒"
+                className="flex h-6 w-6 cursor-pointer items-center justify-center rounded-full transition hover:bg-[var(--dp-hover-bg)]"
+                style={{
+                  color: dndActive ? '#C4B5FD' : 'var(--dp-text-muted)'
+                }}
               >
-                <CheckSquare className="h-3.5 w-3.5" />
+                {dndActive ? <Moon className="h-3.5 w-3.5" /> : <BellOff className="h-3.5 w-3.5" />}
               </button>
               <button
                 type="button"
+                aria-label={settings.soundEnabled ? '静音提示音' : '开启提示音'}
+                onMouseEnter={() => setDockTip(settings.soundEnabled ? '静音提示音' : '开启提示音')}
+                onFocus={() => setDockTip(settings.soundEnabled ? '静音提示音' : '开启提示音')}
                 onClick={(e) => {
                   e.stopPropagation()
+                  setDockTip(settings.soundEnabled ? '开启提示音' : '静音提示音')
                   void bridge.updateSettings({ soundEnabled: !settings.soundEnabled })
                 }}
-                className="flex h-6 w-6 cursor-pointer items-center justify-center rounded-full transition hover:bg-white/12"
+                className="flex h-6 w-6 cursor-pointer items-center justify-center rounded-full transition hover:bg-[var(--dp-hover-bg)]"
                 style={{
                   color: settings.soundEnabled ? 'var(--dp-text-primary)' : 'var(--dp-text-muted)'
                 }}
-                title={settings.soundEnabled ? '静音提醒音效' : '开启提醒音效'}
               >
                 {settings.soundEnabled ? (
                   <Volume2 className="h-3.5 w-3.5" />

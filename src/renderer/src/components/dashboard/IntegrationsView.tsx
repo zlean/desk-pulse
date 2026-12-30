@@ -28,7 +28,7 @@ interface IntegrationsViewProps {
   snapshot: AppStateSnapshot
 }
 
-type GuideTab = 'webhook' | 'sse' | 'sync' | 'mcp' | 'cli'
+type GuideTab = 'webhook' | 'sse' | 'sync' | 'mcp_http' | 'mcp' | 'cli'
 
 export const IntegrationsView: React.FC<IntegrationsViewProps> = ({ snapshot }) => {
   const { gateway, settings, callbackEchoes, remoteChannelStatuses } = snapshot
@@ -331,7 +331,9 @@ export const IntegrationsView: React.FC<IntegrationsViewProps> = ({ snapshot }) 
     .filter(Boolean)
     .join(' ')
   const cliExtra = cliAuthFlags ? ` ${cliAuthFlags}` : ''
-  const mcpPath = snapshot.mcpServerPath || 'mcp/server.mjs'
+  const mcpPath = snapshot.mcpServerPath || 'out/mcp/server.mjs'
+  const cliPath = snapshot.cliPath || 'cli/deskpulse.mjs'
+  const cliCmd = cliPath.includes(' ') ? `node "${cliPath}"` : `node ${cliPath}`
 
   const preferredExternalBase = gateway.lanUrls?.[0] || gateway.baseUrl
   const snippets: Record<GuideTab, string> = {
@@ -354,6 +356,7 @@ ${authHeaderLine}  -d '{
     "callback": {
       "url": "http://127.0.0.1:${gateway.port}/api/v1/debug/callback-echo",
       "method": "POST",
+      "secret": "可选：填写后自动附加 HMAC-SHA256 签名头 X-DeskPulse-Signature",
       "headers": { "X-App-Secret": "your-secret" },
       "metadata": { "orderId": "88412" }
     }
@@ -409,6 +412,34 @@ ${authHeaderLine}  -d '{
       ]
     }
   }'`,
+    mcp_http: `# 方式 A：Claude Code 一键接入（零 Node 依赖，直连 DeskPulse 内置 Streamable HTTP /mcp）
+claude mcp add --transport http deskpulse ${gateway.baseUrl}/mcp${
+      settings.gatewayAuthEnabled && settings.gatewayToken
+        ? ` --header "Authorization: Bearer ${settings.gatewayToken}"`
+        : ''
+    }
+
+# 方式 B：OpenAI Codex CLI (~/.codex/config.toml)
+[mcp_servers.deskpulse]
+url = "${gateway.baseUrl}/mcp"${
+      settings.gatewayAuthEnabled && settings.gatewayToken
+        ? `\nhttp_headers = { Authorization = "Bearer ${settings.gatewayToken}" }`
+        : ''
+    }
+
+# 方式 C：Cursor / Windsurf / 支持 Streamable HTTP 的 MCP 客户端
+{
+  "mcpServers": {
+    "deskpulse": {
+      "type": "http",
+      "url": "${gateway.baseUrl}/mcp"${
+        settings.gatewayAuthEnabled && settings.gatewayToken
+          ? `,\n      "headers": { "Authorization": "Bearer ${settings.gatewayToken}" }`
+          : ''
+      }
+    }
+  }
+}`,
     mcp: `{
   "mcpServers": {
     "deskpulse": {
@@ -424,16 +455,18 @@ ${authHeaderLine}  -d '{
     }
   }
 }`,
-    cli: `# 1. 异步推送带回调的强提醒（单行，Windows PowerShell / macOS / Linux 通用）
-node cli/deskpulse.mjs notify${cliExtra} --source "ShellBot" --title "数据备份完成" --message "查看报告 https://example.com/report" --actions "ok:收到:primary,later:今晚 22:00:secondary" --callback-url "${echoUrl}"
+    cli: `# 1. 异步推送带回调的强提醒（自动读取 ~/.deskpulse/runtime.json 发现端口与 Token）
+${cliCmd} notify${cliExtra} --source "ShellBot" --title "数据备份完成" --message "查看报告 https://example.com/report" --actions "ok:收到:primary,later:今晚 22:00:secondary" --callback-url "${echoUrl}"
 
 # 2. 同步等待用户在桌宠上拍板（输出 JSON，适合脚本/Agent 串联）
-node cli/deskpulse.mjs notify${cliExtra} --title "确认发布 v2.5?" --message "点击选择后脚本将继续执行" --actions "yes:发布:primary,no:取消:danger" --input --wait
+${cliCmd} notify${cliExtra} --title "确认发布 v2.5?" --message "点击选择后脚本将继续执行" --actions "yes:发布:primary,no:取消:danger" --input --wait
 
-# 3. 命令行快速添加定时待办 & 联动 Python 脚本定时任务
-node cli/deskpulse.mjs todo add${cliExtra} "下午核对灰度指标" --in 30m --priority high
-node cli/deskpulse.mjs todo add${cliExtra} "每日巡检脚本" --repeat cron --cron "0 9 * * 1-5" --python-file "/path/to/check.py" --trigger-mode notify_and_run
-node cli/deskpulse.mjs note add${cliExtra} "会议纪要：接口已联调通过" --category meeting --tags "项目,纪要"`
+# 3. 快捷管理待办、定时 Python 脚本、随手记与勿扰模式
+${cliCmd} todo add${cliExtra} "下午核对灰度指标" --in 30m --priority high
+${cliCmd} todo add${cliExtra} "每日巡检脚本" --repeat cron --cron "0 9 * * 1-5" --python-file "/path/to/check.py" --trigger-mode notify_and_run
+${cliCmd} capture${cliExtra} "明天下午 3 点开评审会" --commit
+${cliCmd} dnd${cliExtra} on --minutes 60
+${cliCmd} note add${cliExtra} "会议纪要：接口已联调通过" --category meeting --tags "项目,纪要"`
   }
 
   return (
@@ -816,7 +849,7 @@ node cli/deskpulse.mjs note add${cliExtra} "会议纪要：接口已联调通过
                         {ch.name}
                       </span>
                       <span
-                        className="rounded-full px-2 py-0.5 text-[10.5px] font-medium"
+                        className="inline-flex items-center gap-1.5 rounded-full px-2 py-0.5 text-[10.5px] font-medium"
                         style={{
                           background:
                             state === 'connected'
@@ -836,14 +869,27 @@ node cli/deskpulse.mjs note add${cliExtra} "会议纪要：接口已联调通过
                                   : 'var(--dp-text-muted)'
                         }}
                       >
+                        <span
+                          className="h-1.5 w-1.5 rounded-full"
+                          style={{
+                            background:
+                              state === 'connected'
+                                ? '#34D399'
+                                : state === 'connecting' || state === 'reconnecting'
+                                  ? '#FBBF24'
+                                  : state === 'error'
+                                    ? '#FB7185'
+                                    : 'var(--dp-text-muted)'
+                          }}
+                        />
                         {state === 'connected'
-                          ? `🟢 已连接${st?.observedIp ? ` · ${st.observedIp}` : ''}`
+                          ? `已连接${st?.observedIp ? ` · ${st.observedIp}` : ''}`
                           : state === 'connecting'
-                            ? '🟡 连接中...'
+                            ? '连接中...'
                             : state === 'reconnecting'
-                              ? '🟡 自动重连中...'
+                              ? '自动重连中...'
                               : state === 'error'
-                                ? '🔴 异常'
+                                ? '异常'
                                 : '已暂停'}
                       </span>
                       {ch.subscriber && (
@@ -879,7 +925,8 @@ node cli/deskpulse.mjs note add${cliExtra} "会议纪要：接口已联调通过
                         type="checkbox"
                         checked={ch.enabled}
                         onChange={(e) => void toggleChannelEnabled(ch.id, e.target.checked)}
-                        className="h-3.5 w-3.5 accent-indigo-500"
+                        className="h-3.5 w-3.5"
+                        style={{ accentColor: palette.primary }}
                       />
                       启用
                     </label>
@@ -1121,7 +1168,7 @@ node cli/deskpulse.mjs note add${cliExtra} "会议纪要：接口已联调通过
                 type="checkbox"
                 checked={useSyncWait}
                 onChange={(e) => setUseSyncWait(e.target.checked)}
-                className="accent-indigo-500"
+                style={{ accentColor: palette.primary }}
               />
               同步阻塞等待用户回复后再返回 HTTP 响应 (`waitForResponse`)
             </label>
@@ -1223,17 +1270,18 @@ node cli/deskpulse.mjs note add${cliExtra} "会议纪要：接口已联调通过
           <div className="flex items-center gap-2">
             <Code2 className="h-4 w-4" style={{ color: palette.secondary }} />
             <h2 className="text-sm font-semibold" style={{ color: 'var(--dp-text-primary)' }}>
-              五种接入方式快速复制
+              全协议接入代码快速复制
             </h2>
           </div>
 
           <div className="flex flex-wrap items-center gap-1.5">
             {(
               [
-                { id: 'webhook', label: 'HTTP Webhook 回调' },
+                { id: 'webhook', label: 'HTTP Webhook' },
                 { id: 'sse', label: '远端长连 (SSE)' },
-                { id: 'sync', label: '同步阻塞等待' },
-                { id: 'mcp', label: 'MCP Server (AI 工具)' },
+                { id: 'sync', label: '同步等待' },
+                { id: 'mcp_http', label: 'HTTP MCP (免 Node)' },
+                { id: 'mcp', label: 'Stdio MCP' },
                 { id: 'cli', label: '命令行 CLI' }
               ] as Array<{ id: GuideTab; label: string }>
             ).map((t) => (

@@ -1,9 +1,13 @@
 import React, { useEffect, useMemo, useRef, useState } from 'react'
 import {
+  ArrowUpCircle,
+  BellOff,
   Bot,
   Check,
   CheckCircle2,
   Copy,
+  Download,
+  ExternalLink,
   Eye,
   EyeOff,
   FolderOpen,
@@ -12,10 +16,17 @@ import {
   RefreshCw,
   Shield,
   Terminal,
+  Upload,
   Volume2,
   XCircle
 } from 'lucide-react'
-import type { AiConfig, AppStateSnapshot, PythonEnvInfo, ThemeMode } from '@shared/types'
+import type {
+  AiConfig,
+  AppStateSnapshot,
+  AppUpdateInfo,
+  PythonEnvInfo,
+  ThemeMode
+} from '@shared/types'
 import { ACCENT_TOKENS } from '@shared/constants'
 import { getBridge } from '@renderer/lib/ipc'
 import { playNotificationChime } from '@renderer/lib/sound'
@@ -74,8 +85,13 @@ export const SettingsView: React.FC<SettingsViewProps> = ({ snapshot }) => {
   const [portFeedback, setPortFeedback] = useState<{ ok: boolean; text: string } | null>(null)
   const [shortcutDraft, setShortcutDraft] = useState(settings.globalShortcut)
   const [shortcutSaved, setShortcutSaved] = useState(false)
+  const [recordingShortcut, setRecordingShortcut] = useState(false)
   const [showToken, setShowToken] = useState(false)
   const [copiedToken, setCopiedToken] = useState(false)
+  const [confirmRegenToken, setConfirmRegenToken] = useState(false)
+  const [checkingUpdate, setCheckingUpdate] = useState(false)
+  const [updateInfo, setUpdateInfo] = useState<AppUpdateInfo | null>(null)
+  const [backupFeedback, setBackupFeedback] = useState<{ ok: boolean; text: string } | null>(null)
 
   // Python runtime settings
   const [pythonPathDraft, setPythonPathDraft] = useState(settings.pythonPath ?? '')
@@ -123,6 +139,94 @@ export const SettingsView: React.FC<SettingsViewProps> = ({ snapshot }) => {
   useEffect(() => {
     setScriptTimeoutDraft(String(settings.scriptDefaultTimeoutSeconds ?? 60))
   }, [settings.scriptDefaultTimeoutSeconds])
+
+  useEffect(() => {
+    if (!confirmRegenToken) return
+    const timer = window.setTimeout(() => setConfirmRegenToken(false), 4000)
+    return () => window.clearTimeout(timer)
+  }, [confirmRegenToken])
+
+  const dnd = settings.dnd
+  const dndActive = Boolean(
+    dnd?.enabled && (!dnd.until || new Date(dnd.until).getTime() > Date.now())
+  )
+
+  const applyDndPreset = (minutes: number | null): void => {
+    if (minutes === 0) {
+      void bridge.updateSettings({
+        dnd: { enabled: false, until: undefined, allowUrgent: dnd?.allowUrgent ?? true }
+      })
+    } else if (minutes === null) {
+      void bridge.updateSettings({
+        dnd: { enabled: true, until: undefined, allowUrgent: dnd?.allowUrgent ?? true }
+      })
+    } else {
+      void bridge.updateSettings({
+        dnd: {
+          enabled: true,
+          until: new Date(Date.now() + minutes * 60_000).toISOString(),
+          allowUrgent: dnd?.allowUrgent ?? true
+        }
+      })
+    }
+  }
+
+  const handleShortcutKeyDown = (e: React.KeyboardEvent<HTMLInputElement>): void => {
+    if (!recordingShortcut) return
+    e.preventDefault()
+    e.stopPropagation()
+    if (e.key === 'Escape') {
+      setRecordingShortcut(false)
+      return
+    }
+    const ignoreKeys = new Set(['Meta', 'Control', 'Alt', 'Shift', 'CapsLock', 'Tab', 'Process'])
+    if (ignoreKeys.has(e.key)) return
+
+    const parts: string[] = []
+    if (e.metaKey || e.ctrlKey) parts.push('CommandOrControl')
+    if (e.altKey) parts.push('Alt')
+    if (e.shiftKey) parts.push('Shift')
+    if (parts.length === 0) return
+
+    let keyPart = e.key
+    if (e.code.startsWith('Key')) keyPart = e.code.slice(3)
+    else if (e.code.startsWith('Digit')) keyPart = e.code.slice(5)
+    else if (e.key === ' ') keyPart = 'Space'
+    else if (e.key.length === 1) keyPart = e.key.toUpperCase()
+
+    setShortcutDraft([...parts, keyPart].join('+'))
+    setRecordingShortcut(false)
+  }
+
+  const handleCheckUpdates = async (): Promise<void> => {
+    setCheckingUpdate(true)
+    try {
+      const info = await bridge.checkUpdates()
+      setUpdateInfo(info)
+    } finally {
+      setCheckingUpdate(false)
+    }
+  }
+
+  const handleExportBackup = async (): Promise<void> => {
+    setBackupFeedback(null)
+    const res = await bridge.exportBackup()
+    if (res.ok && res.filePath) {
+      setBackupFeedback({ ok: true, text: `已导出备份至 ${res.filePath}` })
+    } else if (res.error && res.error !== '已取消') {
+      setBackupFeedback({ ok: false, text: res.error })
+    }
+  }
+
+  const handleImportBackup = async (): Promise<void> => {
+    setBackupFeedback(null)
+    const res = await bridge.importBackup()
+    if (res.ok) {
+      setBackupFeedback({ ok: true, text: res.summary || '备份已成功恢复' })
+    } else if (res.error && res.error !== '已取消') {
+      setBackupFeedback({ ok: false, text: res.error })
+    }
+  }
 
   const bridge = useMemo(() => getBridge(), [])
   const palette = ACCENT_TOKENS[settings.accent] ?? ACCENT_TOKENS.iris
@@ -602,17 +706,41 @@ export const SettingsView: React.FC<SettingsViewProps> = ({ snapshot }) => {
               </div>
             </div>
           </div>
-          <div className="flex items-center gap-2">
+          <div className="flex flex-wrap items-center gap-2">
             <input
-              value={shortcutDraft}
+              value={recordingShortcut ? '请按下组合键 (Esc 取消)...' : shortcutDraft}
+              readOnly={recordingShortcut}
               onChange={(e) => setShortcutDraft(e.target.value)}
-              className="w-44 rounded-xl border px-3 py-1.5 font-mono text-xs outline-none"
+              onKeyDown={handleShortcutKeyDown}
+              onBlur={() => setRecordingShortcut(false)}
+              className="w-48 rounded-xl border px-3 py-1.5 font-mono text-xs outline-none"
               style={{
-                borderColor: shortcutError ? '#FB7185' : 'var(--dp-border-strong)',
-                background: 'var(--dp-bg-input)',
+                borderColor: recordingShortcut
+                  ? palette.primary
+                  : shortcutError
+                    ? '#FB7185'
+                    : 'var(--dp-border-strong)',
+                background: recordingShortcut ? 'var(--dp-accent-soft)' : 'var(--dp-bg-input)',
                 color: 'var(--dp-text-primary)'
               }}
             />
+            <button
+              type="button"
+              onMouseDown={(e) => e.preventDefault()}
+              onClick={(e) => {
+                setRecordingShortcut((r) => !r)
+                const input = (e.currentTarget.previousElementSibling as HTMLInputElement | null)
+                input?.focus()
+              }}
+              className="cursor-pointer rounded-xl border px-3 py-1.5 text-xs font-medium transition hover:brightness-110"
+              style={{
+                borderColor: recordingShortcut ? palette.primary : 'var(--dp-border-strong)',
+                background: recordingShortcut ? 'var(--dp-accent-soft)' : 'var(--dp-bg-input)',
+                color: recordingShortcut ? palette.secondary : 'var(--dp-text-secondary)'
+              }}
+            >
+              {recordingShortcut ? '录制中...' : '录制快捷键'}
+            </button>
             <button
               type="button"
               onClick={() => void applyShortcut()}
@@ -626,6 +754,81 @@ export const SettingsView: React.FC<SettingsViewProps> = ({ snapshot }) => {
             <p className="w-full text-[11.5px] text-rose-400">{shortcutError}</p>
           )}
         </div>
+      </div>
+
+      {/* Do Not Disturb (DND) Settings */}
+      <div className="dp-glass-card rounded-3xl p-5 space-y-4">
+        <div className="flex flex-wrap items-center justify-between gap-2">
+          <div className="flex items-center gap-2">
+            <BellOff className="h-4 w-4" style={{ color: dndActive ? '#FBBF24' : palette.secondary }} />
+            <h2 className="text-sm font-semibold" style={{ color: 'var(--dp-text-primary)' }}>
+              勿扰模式（专注防打扰）
+            </h2>
+            {dndActive && (
+              <span className="rounded-full bg-amber-500/15 px-2 py-0.5 text-[10.5px] font-medium text-amber-400">
+                {dnd?.until
+                  ? `已开启 · 至 ${new Date(dnd.until).toLocaleTimeString('zh-CN', {
+                      hour: '2-digit',
+                      minute: '2-digit',
+                      hour12: false
+                    })}`
+                  : '持续开启中'}
+              </span>
+            )}
+          </div>
+
+          <div className="flex flex-wrap items-center gap-1.5">
+            {[
+              { label: '30 分钟', minutes: 30 },
+              { label: '1 小时', minutes: 60 },
+              { label: '2 小时', minutes: 120 },
+              { label: '持续开启', minutes: null }
+            ].map((p) => (
+              <button
+                key={p.label}
+                type="button"
+                onClick={() => applyDndPreset(p.minutes)}
+                className="cursor-pointer rounded-xl border px-2.5 py-1 text-[11px] font-medium transition hover:brightness-110"
+                style={{
+                  borderColor: 'var(--dp-border-strong)',
+                  background: 'var(--dp-bg-input)',
+                  color: 'var(--dp-text-primary)'
+                }}
+              >
+                {p.label}
+              </button>
+            ))}
+            {dndActive && (
+              <button
+                type="button"
+                onClick={() => applyDndPreset(0)}
+                className="cursor-pointer rounded-xl border border-emerald-500/40 bg-emerald-500/15 px-2.5 py-1 text-[11px] font-semibold text-emerald-400"
+              >
+                立即关闭
+              </button>
+            )}
+          </div>
+        </div>
+
+        <ToggleRow
+          title="开启勿扰模式"
+          description="开启后新到达的普通/重要提醒不会弹出气泡或播放提示音，统一静默保留在通知中心待你查看。"
+          checked={dndActive}
+          accent={palette.primary}
+          onChange={(v) => applyDndPreset(v ? null : 0)}
+        />
+
+        <ToggleRow
+          title="允许紧急强提醒穿透 (urgent)"
+          description="开启后，标记为 urgent 级别的告警或脚本失败强提醒仍会即时弹窗，防止错过关键线上故障。"
+          checked={dnd?.allowUrgent !== false}
+          accent={palette.primary}
+          onChange={(v) =>
+            void bridge.updateSettings({
+              dnd: { enabled: dndActive, until: dnd?.until, allowUrgent: v }
+            })
+          }
+        />
       </div>
 
       {/* Sound Settings */}
@@ -662,7 +865,8 @@ export const SettingsView: React.FC<SettingsViewProps> = ({ snapshot }) => {
               onChange={(e) =>
                 void bridge.updateSettings({ soundVolume: Number.parseFloat(e.target.value) })
               }
-              className="mt-1.5 w-full accent-indigo-500 cursor-pointer"
+              className="mt-1.5 w-full cursor-pointer"
+              style={{ accentColor: palette.primary }}
             />
           </div>
 
@@ -826,43 +1030,154 @@ export const SettingsView: React.FC<SettingsViewProps> = ({ snapshot }) => {
           </button>
           <button
             type="button"
-            onClick={() => void bridge.regenerateToken()}
-            className="inline-flex h-9 cursor-pointer items-center gap-1.5 rounded-xl border px-3 text-xs font-medium"
-            style={{
-              borderColor: 'var(--dp-border-strong)',
-              background: 'var(--dp-bg-input)',
-              color: 'var(--dp-text-secondary)'
+            onClick={() => {
+              if (!confirmRegenToken) {
+                setConfirmRegenToken(true)
+                return
+              }
+              setConfirmRegenToken(false)
+              void bridge.regenerateToken()
             }}
+            className="inline-flex h-9 cursor-pointer items-center gap-1.5 rounded-xl border px-3 text-xs font-medium transition"
+            style={{
+              borderColor: confirmRegenToken ? 'rgba(244,63,94,0.5)' : 'var(--dp-border-strong)',
+              background: confirmRegenToken ? 'rgba(244,63,94,0.14)' : 'var(--dp-bg-input)',
+              color: confirmRegenToken ? '#FB7185' : 'var(--dp-text-secondary)'
+            }}
+            title="重置后已接入的客户端需同步更新 Bearer Token"
           >
             <RefreshCw className="h-3.5 w-3.5" />
-            重置密钥
+            {confirmRegenToken ? '确认重置密钥？' : '重置密钥'}
           </button>
         </div>
       </div>
 
-      {/* Data Directory & Version */}
-      <div className="dp-glass-card flex flex-wrap items-center justify-between gap-3 rounded-2xl p-4">
-        <div className="min-w-0">
-          <div className="text-xs font-semibold" style={{ color: 'var(--dp-text-primary)' }}>
-            本地数据目录 · DeskPulse v{version}
+      {/* Data Directory, Backup & Update Check */}
+      <div className="dp-glass-card rounded-3xl p-5 space-y-3.5">
+        <div className="flex flex-wrap items-center justify-between gap-3">
+          <div className="min-w-0">
+            <div className="text-xs font-semibold" style={{ color: 'var(--dp-text-primary)' }}>
+              本地数据备份与版本更新 · DeskPulse v{version}
+            </div>
+            <div className="mt-0.5 truncate font-mono text-[11px]" style={{ color: 'var(--dp-text-muted)' }}>
+              {dataDir || '本地持久化存储'}
+            </div>
           </div>
-          <div className="mt-0.5 truncate font-mono text-[11px]" style={{ color: 'var(--dp-text-muted)' }}>
-            {dataDir || '本地持久化存储'}
+          <div className="flex flex-wrap items-center gap-2">
+            <button
+              type="button"
+              onClick={() => void handleExportBackup()}
+              className="inline-flex cursor-pointer items-center gap-1.5 rounded-xl border px-3 py-1.5 text-xs font-medium transition hover:brightness-110"
+              style={{
+                borderColor: 'var(--dp-border-strong)',
+                background: 'var(--dp-bg-input)',
+                color: 'var(--dp-text-primary)'
+              }}
+            >
+              <Download className="h-3.5 w-3.5" />
+              导出备份
+            </button>
+            <button
+              type="button"
+              onClick={() => void handleImportBackup()}
+              className="inline-flex cursor-pointer items-center gap-1.5 rounded-xl border px-3 py-1.5 text-xs font-medium transition hover:brightness-110"
+              style={{
+                borderColor: 'var(--dp-border-strong)',
+                background: 'var(--dp-bg-input)',
+                color: 'var(--dp-text-primary)'
+              }}
+            >
+              <Upload className="h-3.5 w-3.5" />
+              导入恢复
+            </button>
+            <button
+              type="button"
+              disabled={checkingUpdate}
+              onClick={() => void handleCheckUpdates()}
+              className="inline-flex cursor-pointer items-center gap-1.5 rounded-xl border px-3 py-1.5 text-xs font-medium transition hover:brightness-110 disabled:opacity-50"
+              style={{
+                borderColor: `${palette.primary}66`,
+                background: 'var(--dp-accent-soft)',
+                color: palette.secondary
+              }}
+            >
+              {checkingUpdate ? (
+                <Loader2 className="h-3.5 w-3.5 animate-spin" />
+              ) : (
+                <ArrowUpCircle className="h-3.5 w-3.5" />
+              )}
+              检查更新
+            </button>
+            <button
+              type="button"
+              onClick={() => void bridge.openDataDir()}
+              className="inline-flex cursor-pointer items-center gap-1.5 rounded-xl border px-3 py-1.5 text-xs font-medium transition hover:brightness-110"
+              style={{
+                borderColor: 'var(--dp-border-strong)',
+                background: 'var(--dp-bg-input)',
+                color: 'var(--dp-text-primary)'
+              }}
+            >
+              <FolderOpen className="h-3.5 w-3.5" />
+              打开目录
+            </button>
           </div>
         </div>
-        <button
-          type="button"
-          onClick={() => void bridge.openDataDir()}
-          className="inline-flex cursor-pointer items-center gap-1.5 rounded-xl border px-3 py-1.5 text-xs font-medium transition hover:brightness-110"
-          style={{
-            borderColor: 'var(--dp-border-strong)',
-            background: 'var(--dp-bg-input)',
-            color: 'var(--dp-text-primary)'
-          }}
-        >
-          <FolderOpen className="h-3.5 w-3.5" />
-          打开目录
-        </button>
+
+        {backupFeedback && (
+          <div
+            className="rounded-xl border px-3 py-2 text-xs"
+            style={{
+              borderColor: backupFeedback.ok ? 'rgba(16,185,129,0.35)' : 'rgba(244,63,94,0.35)',
+              background: backupFeedback.ok ? 'rgba(16,185,129,0.1)' : 'rgba(244,63,94,0.1)',
+              color: backupFeedback.ok ? '#34D399' : '#FB7185'
+            }}
+          >
+            {backupFeedback.text}
+          </div>
+        )}
+
+        {updateInfo && (
+          <div
+            className="flex flex-wrap items-center justify-between gap-2 rounded-xl border px-3 py-2 text-xs"
+            style={{
+              borderColor: updateInfo.error
+                ? 'rgba(244,63,94,0.35)'
+                : updateInfo.hasUpdate
+                  ? `${palette.primary}66`
+                  : 'rgba(16,185,129,0.35)',
+              background: updateInfo.error
+                ? 'rgba(244,63,94,0.1)'
+                : updateInfo.hasUpdate
+                  ? 'var(--dp-accent-soft)'
+                  : 'rgba(16,185,129,0.1)',
+              color: updateInfo.error
+                ? '#FB7185'
+                : updateInfo.hasUpdate
+                  ? palette.secondary
+                  : '#34D399'
+            }}
+          >
+            <span>
+              {updateInfo.error
+                ? `检查更新失败：${updateInfo.error}`
+                : updateInfo.hasUpdate
+                  ? `发现新版本 v${updateInfo.latestVersion}（当前 v${updateInfo.currentVersion}）`
+                  : `当前 v${updateInfo.currentVersion} 已是最新版本`}
+            </span>
+            {updateInfo.hasUpdate && updateInfo.releaseUrl && (
+              <button
+                type="button"
+                onClick={() => void bridge.openExternal(updateInfo.releaseUrl!)}
+                className="inline-flex cursor-pointer items-center gap-1 rounded-lg px-2.5 py-1 text-[11px] font-semibold text-white"
+                style={{ background: palette.primary }}
+              >
+                前往下载
+                <ExternalLink className="h-3 w-3" />
+              </button>
+            )}
+          </div>
+        )}
       </div>
     </div>
   )

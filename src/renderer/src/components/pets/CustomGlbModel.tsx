@@ -11,6 +11,27 @@ interface CustomGlbModelProps extends PetModelProps {
   onLoadError?: (message: string | null) => void
 }
 
+function disposeObject3D(root: THREE.Object3D): void {
+  root.traverse((node) => {
+    const mesh = node as THREE.Mesh
+    if (mesh.geometry) {
+      mesh.geometry.dispose()
+    }
+    const mat = mesh.material
+    if (mat) {
+      const mats = Array.isArray(mat) ? mat : [mat]
+      for (const m of mats) {
+        for (const val of Object.values(m)) {
+          if (val && typeof val === 'object' && 'isTexture' in val && (val as THREE.Texture).isTexture) {
+            ;(val as THREE.Texture).dispose()
+          }
+        }
+        m.dispose()
+      }
+    }
+  })
+}
+
 export const CustomGlbModel: React.FC<CustomGlbModelProps> = ({
   modelId,
   mood,
@@ -30,6 +51,7 @@ export const CustomGlbModel: React.FC<CustomGlbModelProps> = ({
 
   useEffect(() => {
     let cancelled = false
+    let loadedGroup: THREE.Group | null = null
     setScene(null)
 
     const load = async (): Promise<void> => {
@@ -44,7 +66,10 @@ export const CustomGlbModel: React.FC<CustomGlbModelProps> = ({
           buffer,
           '',
           (gltf) => {
-            if (cancelled) return
+            if (cancelled) {
+              disposeObject3D(gltf.scene)
+              return
+            }
             const wrapper = new THREE.Group()
             const model = gltf.scene
             const box = new THREE.Box3().setFromObject(model)
@@ -58,6 +83,7 @@ export const CustomGlbModel: React.FC<CustomGlbModelProps> = ({
             model.scale.setScalar(scale)
             model.position.set(-center.x * scale, -center.y * scale, -center.z * scale)
             wrapper.add(model)
+            loadedGroup = wrapper
             onLoadError?.(null)
             setScene(wrapper)
           },
@@ -75,6 +101,10 @@ export const CustomGlbModel: React.FC<CustomGlbModelProps> = ({
     void load()
     return () => {
       cancelled = true
+      if (loadedGroup) {
+        disposeObject3D(loadedGroup)
+        loadedGroup = null
+      }
     }
   }, [modelId])
 

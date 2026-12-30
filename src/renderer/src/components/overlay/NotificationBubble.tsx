@@ -4,6 +4,7 @@ import {
   AlertTriangle,
   BellRing,
   Check,
+  ChevronDown,
   ChevronLeft,
   ChevronRight,
   Clock,
@@ -16,6 +17,7 @@ import {
 } from 'lucide-react'
 import type {
   AccentPalette,
+  AiConfig,
   NotificationAction,
   NotificationItem,
   RespondNotificationInput,
@@ -24,13 +26,16 @@ import type {
 import { ACCENT_TOKENS } from '@shared/constants'
 import { formatRelativeTime } from '@renderer/lib/time'
 import { hasRichMarkdownSyntax, RichMessage } from '@renderer/components/common/RichMessage'
+import { VoiceInputButton } from '@renderer/components/common/VoiceInputButton'
 
 interface NotificationBubbleProps {
   item: NotificationItem
   scriptRun?: ScriptRunRecord
+  aiConfig?: AiConfig
   index: number
   total: number
   accent: AccentPalette
+  onCollapse?: () => void
   onPrev: () => void
   onNext: () => void
   onRespond: (input: RespondNotificationInput) => Promise<void>
@@ -53,9 +58,11 @@ function getActionButtonClass(style: NotificationAction['style']): string {
 export const NotificationBubble: React.FC<NotificationBubbleProps> = ({
   item,
   scriptRun,
+  aiConfig,
   index,
   total,
   accent,
+  onCollapse,
   onPrev,
   onNext,
   onRespond,
@@ -65,6 +72,9 @@ export const NotificationBubble: React.FC<NotificationBubbleProps> = ({
   const [selectedIds, setSelectedIds] = useState<string[]>([])
   const [submitting, setSubmitting] = useState(false)
   const [validationError, setValidationError] = useState<string | null>(null)
+  const [showSnoozeMenu, setShowSnoozeMenu] = useState(false)
+  const [headerTip, setHeaderTip] = useState<string | null>(null)
+  const [remainingSec, setRemainingSec] = useState<number | null>(null)
   const inputRef = useRef<HTMLTextAreaElement>(null)
 
   const palette = ACCENT_TOKENS[accent] ?? ACCENT_TOKENS.iris
@@ -74,7 +84,43 @@ export const NotificationBubble: React.FC<NotificationBubbleProps> = ({
     setSelectedIds([])
     setValidationError(null)
     setSubmitting(false)
+    setShowSnoozeMenu(false)
   }, [item.id, item.interaction.defaultText])
+
+  // Live timeout countdown bar for sync-wait / expiring notifications
+  useEffect(() => {
+    if (!item.expiresAt) {
+      setRemainingSec(null)
+      return
+    }
+    const expMs = new Date(item.expiresAt).getTime()
+    if (Number.isNaN(expMs)) {
+      setRemainingSec(null)
+      return
+    }
+    const tick = (): void => {
+      setRemainingSec(Math.max(0, Math.ceil((expMs - Date.now()) / 1000)))
+    }
+    tick()
+    const timer = setInterval(tick, 1000)
+    return () => clearInterval(timer)
+  }, [item.expiresAt])
+
+  const handleQuickSnooze = async (minutes: number): Promise<void> => {
+    if (submitting) return
+    setShowSnoozeMenu(false)
+    setSubmitting(true)
+    try {
+      await onRespond({
+        id: item.id,
+        outcome: 'snoozed',
+        actionId: `snooze_${minutes}`,
+        snoozeMinutes: minutes
+      })
+    } finally {
+      setSubmitting(false)
+    }
+  }
 
   const urgencyTheme =
     item.urgency === 'urgent'
@@ -198,26 +244,48 @@ export const NotificationBubble: React.FC<NotificationBubbleProps> = ({
   const latestHandlersRef = useRef({
     handleDismiss,
     submitAction,
+    onPrev,
+    onNext,
+    total,
     actions: item.interaction.actions,
     interactionType: item.interaction.type
   })
   latestHandlersRef.current = {
     handleDismiss,
     submitAction,
+    onPrev,
+    onNext,
+    total,
     actions: item.interaction.actions,
     interactionType: item.interaction.type
   }
 
-  // Keyboard shortcuts when bubble is focused (respects custom action.shortcut or 1-9 fallback, Esc dismiss)
+  // Keyboard shortcuts when bubble is focused (IME-safe; ArrowLeft/Right paginate, 1-9/custom shortcut, Esc blurs input first then dismisses)
   useEffect(() => {
     const onKeyDown = (e: KeyboardEvent): void => {
-      const tag = (e.target as HTMLElement | null)?.tagName
+      if (e.isComposing || e.keyCode === 229) return
+      const targetEl = e.target as HTMLElement | null
+      const tag = targetEl?.tagName
       const inInput = tag === 'INPUT' || tag === 'TEXTAREA'
       const cur = latestHandlersRef.current
 
       if (e.key === 'Escape') {
         e.preventDefault()
+        if (inInput) {
+          targetEl?.blur()
+          return
+        }
         void cur.handleDismiss()
+        return
+      }
+      if (!inInput && cur.total > 1 && e.key === 'ArrowLeft') {
+        e.preventDefault()
+        cur.onPrev()
+        return
+      }
+      if (!inInput && cur.total > 1 && e.key === 'ArrowRight') {
+        e.preventDefault()
+        cur.onNext()
         return
       }
       if (!inInput && cur.actions && cur.interactionType !== 'multi_select') {
@@ -338,7 +406,23 @@ export const NotificationBubble: React.FC<NotificationBubbleProps> = ({
             </span>
           </div>
 
-          <div className="flex shrink-0 items-center gap-1">
+          <div
+            className="relative flex shrink-0 items-center gap-1"
+            onMouseLeave={() => setHeaderTip(null)}
+          >
+            {headerTip && !showSnoozeMenu && (
+              <div
+                className="pointer-events-none absolute top-full right-0 z-30 mt-1 whitespace-nowrap rounded-lg border px-2 py-0.5 text-[10.5px] font-medium shadow-lg backdrop-blur-md"
+                style={{
+                  borderColor: 'var(--dp-border-strong)',
+                  background: 'var(--dp-bg-elevated)',
+                  color: 'var(--dp-text-primary)'
+                }}
+              >
+                {headerTip}
+              </div>
+            )}
+
             {total > 1 && (
               <div
                 className="flex items-center gap-0.5 rounded-full border px-1 py-0.5 text-[10.5px]"
@@ -350,9 +434,10 @@ export const NotificationBubble: React.FC<NotificationBubbleProps> = ({
               >
                 <button
                   type="button"
+                  onMouseEnter={() => setHeaderTip('上一条 (←)')}
                   onClick={onPrev}
-                  className="cursor-pointer rounded-full p-0.5 transition hover:bg-white/10"
-                  title="上一条"
+                  className="cursor-pointer rounded-full p-0.5 transition hover:bg-[var(--dp-hover-bg)]"
+                  aria-label="上一条"
                 >
                   <ChevronLeft className="h-3 w-3" />
                 </button>
@@ -361,22 +446,83 @@ export const NotificationBubble: React.FC<NotificationBubbleProps> = ({
                 </span>
                 <button
                   type="button"
+                  onMouseEnter={() => setHeaderTip('下一条 (→)')}
                   onClick={onNext}
-                  className="cursor-pointer rounded-full p-0.5 transition hover:bg-white/10"
-                  title="下一条"
+                  className="cursor-pointer rounded-full p-0.5 transition hover:bg-[var(--dp-hover-bg)]"
+                  aria-label="下一条"
                 >
                   <ChevronRight className="h-3 w-3" />
                 </button>
               </div>
             )}
 
+            {/* Universal Snooze (for async notifications) */}
+            {item.waitMode !== 'sync' && (
+              <div className="relative">
+                <button
+                  type="button"
+                  disabled={submitting}
+                  onMouseEnter={() => setHeaderTip('稍后提醒（延后）')}
+                  onClick={() => {
+                    setHeaderTip(null)
+                    setShowSnoozeMenu((s) => !s)
+                  }}
+                  aria-label="稍后提醒"
+                  className="flex h-6 w-6 cursor-pointer items-center justify-center rounded-lg border border-transparent transition hover:border-[var(--dp-border)] hover:bg-[var(--dp-hover-bg)]"
+                  style={{ color: showSnoozeMenu ? palette.secondary : 'var(--dp-text-muted)' }}
+                >
+                  <Clock className="h-3.5 w-3.5" />
+                </button>
+                {showSnoozeMenu && (
+                  <div
+                    className="absolute right-0 top-7 z-30 flex flex-col gap-0.5 rounded-xl border p-1 shadow-xl backdrop-blur-xl"
+                    style={{
+                      borderColor: 'var(--dp-border-strong)',
+                      background: 'var(--dp-bg-elevated)',
+                      minWidth: '94px'
+                    }}
+                  >
+                    {[
+                      { label: '10 分钟后', mins: 10 },
+                      { label: '30 分钟后', mins: 30 },
+                      { label: '1 小时后', mins: 60 }
+                    ].map((opt) => (
+                      <button
+                        key={opt.mins}
+                        type="button"
+                        onClick={() => void handleQuickSnooze(opt.mins)}
+                        className="cursor-pointer rounded-lg px-2.5 py-1 text-left text-[11px] font-medium transition hover:bg-[var(--dp-hover-bg)]"
+                        style={{ color: 'var(--dp-text-primary)' }}
+                      >
+                        {opt.label}
+                      </button>
+                    ))}
+                  </div>
+                )}
+              </div>
+            )}
+
+            {/* Collapse without dismissing */}
+            {onCollapse && (
+              <button
+                type="button"
+                onMouseEnter={() => setHeaderTip('暂存收起（不忽略）')}
+                onClick={onCollapse}
+                aria-label="暂时收起"
+                className="flex h-6 w-6 cursor-pointer items-center justify-center rounded-lg border border-transparent transition hover:border-[var(--dp-border)] hover:bg-[var(--dp-hover-bg)]"
+                style={{ color: 'var(--dp-text-muted)' }}
+              >
+                <ChevronDown className="h-3.5 w-3.5" />
+              </button>
+            )}
+
             <button
               type="button"
+              onMouseEnter={() => setHeaderTip('忽略并关闭 (Esc)')}
               onClick={() => void handleDismiss()}
               disabled={submitting}
-              title="暂不处理 (Esc)"
-              aria-label="关闭通知"
-              className="flex h-6 w-6 cursor-pointer items-center justify-center rounded-lg border border-transparent transition hover:border-white/10 hover:bg-white/10"
+              aria-label="忽略通知"
+              className="flex h-6 w-6 cursor-pointer items-center justify-center rounded-lg border border-transparent transition hover:border-rose-500/25 hover:bg-rose-500/12 hover:text-rose-400"
               style={{ color: 'var(--dp-text-muted)' }}
             >
               <X className="h-3.5 w-3.5" />
@@ -499,6 +645,7 @@ export const NotificationBubble: React.FC<NotificationBubbleProps> = ({
                   setText(e.target.value)
                 }}
                 onKeyDown={(e) => {
+                  if (e.nativeEvent.isComposing || e.keyCode === 229) return
                   if (
                     e.key === 'Enter' &&
                     !e.shiftKey &&
@@ -506,12 +653,30 @@ export const NotificationBubble: React.FC<NotificationBubbleProps> = ({
                   ) {
                     e.preventDefault()
                     void submitTextOnly()
+                  } else if (
+                    e.key === 'Enter' &&
+                    (e.metaKey || e.ctrlKey) &&
+                    item.interaction.type === 'actions_with_input' &&
+                    actions[0]
+                  ) {
+                    e.preventDefault()
+                    void submitAction(actions[0])
                   }
                 }}
                 placeholder={item.interaction.inputPlaceholder || '输入你的回复内容...'}
                 className="w-full resize-none bg-transparent px-2 py-1 text-xs leading-relaxed outline-none placeholder:opacity-55"
                 style={{ color: 'var(--dp-text-primary)' }}
               />
+              {aiConfig && (
+                <VoiceInputButton
+                  aiConfig={aiConfig}
+                  size="sm"
+                  onTranscript={(spoken) => {
+                    setValidationError(null)
+                    setText((prev) => (prev.trim() ? `${prev.trim()} ${spoken}` : spoken))
+                  }}
+                />
+              )}
               {item.interaction.type === 'text_input' && (
                 <button
                   type="button"
@@ -575,7 +740,19 @@ export const NotificationBubble: React.FC<NotificationBubbleProps> = ({
                   >
                     <span className="min-w-0 truncate">{act.label}</span>
                     {act.shortcut && (
-                      <kbd className="shrink-0 rounded-md border border-white/15 bg-black/20 px-1.5 py-[1px] font-mono text-[9.5px] opacity-85">
+                      <kbd
+                        className="shrink-0 rounded-md border px-1.5 py-[1px] font-mono text-[9.5px] opacity-85"
+                        style={{
+                          borderColor:
+                            isPrimary || effectiveStyle === 'success'
+                              ? 'rgba(255,255,255,0.22)'
+                              : 'var(--dp-border-strong)',
+                          background:
+                            isPrimary || effectiveStyle === 'success'
+                              ? 'rgba(0,0,0,0.22)'
+                              : 'var(--dp-bg-surface)'
+                        }}
+                      >
                         {act.shortcut}
                       </kbd>
                     )}
@@ -584,6 +761,38 @@ export const NotificationBubble: React.FC<NotificationBubbleProps> = ({
               })}
             </div>
           )}
+
+        {/* Live Timeout Countdown Bar for expiring / sync notifications */}
+        {remainingSec !== null && item.expiresAt && (() => {
+          const totalSec = Math.max(
+            1,
+            Math.round(
+              (new Date(item.expiresAt).getTime() - new Date(item.createdAt).getTime()) / 1000
+            )
+          )
+          const pct = Math.max(0, Math.min(100, (remainingSec / totalSec) * 100))
+          return (
+            <div className="mt-2.5 space-y-1">
+              <div className="flex items-center justify-between text-[10px]" style={{ color: 'var(--dp-text-muted)' }}>
+                <span>剩余响应时间</span>
+                <span className="dp-tabular font-mono font-semibold" style={{ color: remainingSec <= 15 ? '#FB7185' : palette.secondary }}>
+                  {remainingSec >= 60
+                    ? `${Math.floor(remainingSec / 60)}m ${String(remainingSec % 60).padStart(2, '0')}s`
+                    : `${remainingSec}s`}
+                </span>
+              </div>
+              <div className="h-1 w-full overflow-hidden rounded-full" style={{ background: 'var(--dp-border)' }}>
+                <div
+                  className="h-full rounded-full transition-all duration-1000"
+                  style={{
+                    width: `${pct}%`,
+                    background: remainingSec <= 15 ? '#FB7185' : `linear-gradient(90deg, ${palette.primary}, ${palette.secondary})`
+                  }}
+                />
+              </div>
+            </div>
+          )
+        })()}
 
         {/* Subtle Integration Footer */}
         {(item.waitMode === 'sync' || callbackHost || item.todoId || scriptRun) && (

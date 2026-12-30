@@ -37,6 +37,8 @@ export const VoiceInputButton: React.FC<VoiceInputButtonProps> = ({
   const [level, setLevel] = useState(0)
 
   const mediaRecorderRef = useRef<MediaRecorder | null>(null)
+  const audioCtxRef = useRef<AudioContext | null>(null)
+  const mountedRef = useRef(true)
   const chunksRef = useRef<Blob[]>([])
   const streamRef = useRef<MediaStream | null>(null)
   const rafRef = useRef<number | null>(null)
@@ -50,13 +52,39 @@ export const VoiceInputButton: React.FC<VoiceInputButtonProps> = ({
     rafRef.current = null
     streamRef.current?.getTracks().forEach((t) => t.stop())
     streamRef.current = null
-    setLevel(0)
+    if (audioCtxRef.current) {
+      const ctx = audioCtxRef.current
+      audioCtxRef.current = null
+      void ctx.close().catch(() => undefined)
+    }
+    if (mountedRef.current) setLevel(0)
   }
 
   useEffect(() => {
+    mountedRef.current = true
     return () => {
+      mountedRef.current = false
+      if (mediaRecorderRef.current && mediaRecorderRef.current.state !== 'inactive') {
+        mediaRecorderRef.current.onstop = null
+        try {
+          mediaRecorderRef.current.stop()
+        } catch {
+          // ignore
+        }
+      }
+      mediaRecorderRef.current = null
       cleanupMedia()
-      speechRef.current?.stop()
+      if (speechRef.current) {
+        speechRef.current.onend = null
+        speechRef.current.onerror = null
+        speechRef.current.onresult = null
+        try {
+          speechRef.current.stop()
+        } catch {
+          // ignore
+        }
+        speechRef.current = null
+      }
     }
   }, [])
 
@@ -84,12 +112,14 @@ export const VoiceInputButton: React.FC<VoiceInputButtonProps> = ({
 
         // Live microphone volume feedback
         const audioCtx = new AudioContext()
+        audioCtxRef.current = audioCtx
         const src = audioCtx.createMediaStreamSource(stream)
         const analyser = audioCtx.createAnalyser()
         analyser.fftSize = 256
         src.connect(analyser)
         const data = new Uint8Array(analyser.frequencyBinCount)
         const tick = () => {
+          if (!mountedRef.current || !streamRef.current) return
           analyser.getByteTimeDomainData(data)
           let sum = 0
           for (let i = 0; i < data.length; i++) {
@@ -110,15 +140,25 @@ export const VoiceInputButton: React.FC<VoiceInputButtonProps> = ({
         recorder.ondataavailable = (ev) => {
           if (ev.data.size > 0) chunksRef.current.push(ev.data)
         }
+        recorder.onerror = () => {
+          cleanupMedia()
+          mediaRecorderRef.current = null
+          if (mountedRef.current) {
+            setState('idle')
+            onStatus?.('麦克风录音异常中断，请重试')
+          }
+        }
         recorder.onstop = async () => {
           cleanupMedia()
-          void audioCtx.close()
+          mediaRecorderRef.current = null
+          if (!mountedRef.current) return
           setState('transcribing')
           onStatus?.('正在语音转写并交给 AI 小模型纠错拆解...')
           try {
             const blob = new Blob(chunksRef.current, { type: mimeType })
             const arr = new Uint8Array(await blob.arrayBuffer())
             const result = await bridge.transcribeAudio(arr, mimeType)
+            if (!mountedRef.current) return
             if (result.ok && result.text) {
               onStatus?.(null)
               onTranscript(result.text)
@@ -126,9 +166,11 @@ export const VoiceInputButton: React.FC<VoiceInputButtonProps> = ({
               onStatus?.(result.error || '未识别到有效语音内容')
             }
           } catch (err) {
-            onStatus?.(err instanceof Error ? err.message : '语音转写失败')
+            if (mountedRef.current) {
+              onStatus?.(err instanceof Error ? err.message : '语音转写失败')
+            }
           } finally {
-            setState('idle')
+            if (mountedRef.current) setState('idle')
           }
         }
 
@@ -165,7 +207,9 @@ export const VoiceInputButton: React.FC<VoiceInputButtonProps> = ({
       recognition.interimResults = false
       speechRef.current = recognition
 
+      let hadErrorOrResult = false
       recognition.onresult = (event) => {
+        hadErrorOrResult = true
         const transcript = event.results?.[0]?.[0]?.transcript?.trim()
         if (transcript) {
           onStatus?.(null)
@@ -173,7 +217,9 @@ export const VoiceInputButton: React.FC<VoiceInputButtonProps> = ({
         }
       }
       recognition.onerror = (ev) => {
+        hadErrorOrResult = true
         speechRef.current = null
+        if (!mountedRef.current) return
         setState('idle')
         if (ev.error === 'network' || ev.error === 'service-not-allowed') {
           onStatus?.(
@@ -185,7 +231,11 @@ export const VoiceInputButton: React.FC<VoiceInputButtonProps> = ({
       }
       recognition.onend = () => {
         speechRef.current = null
+        if (!mountedRef.current) return
         setState('idle')
+        if (!hadErrorOrResult) {
+          onStatus?.(null)
+        }
       }
 
       recognition.start()

@@ -29,9 +29,21 @@ export const StaticWidget: React.FC<StaticWidgetProps> = ({
   const palette = ACCENT_TOKENS[accent] ?? ACCENT_TOKENS.iris
 
   useEffect(() => {
-    const timer = setInterval(() => setNow(new Date()), 1000)
-    return () => clearInterval(timer)
-  }, [])
+    if (preset === 'ambient-orb') return
+    let timer: ReturnType<typeof setTimeout> | null = null
+    const scheduleNextMinute = (): void => {
+      const msUntilNextMinute = 60_000 - (Date.now() % 60_000) + 50
+      timer = setTimeout(() => {
+        setNow(new Date())
+        scheduleNextMinute()
+      }, msUntilNextMinute)
+    }
+    setNow(new Date())
+    scheduleNextMinute()
+    return () => {
+      if (timer) clearTimeout(timer)
+    }
+  }, [preset])
 
   const isAlert = pendingCount > 0
   const stateColor =

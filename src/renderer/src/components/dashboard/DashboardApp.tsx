@@ -1,6 +1,7 @@
-import React, { useEffect, useMemo, useState } from 'react'
+import React, { Suspense, useEffect, useMemo, useRef, useState } from 'react'
 import {
   Bell,
+  BellOff,
   CheckSquare,
   EyeOff,
   LayoutGrid,
@@ -23,9 +24,13 @@ import { getBridge } from '@renderer/lib/ipc'
 import { NotificationsView } from './NotificationsView'
 import { TodosView } from './TodosView'
 import { NotesView } from './NotesView'
-import { AppearanceView } from './AppearanceView'
 import { IntegrationsView } from './IntegrationsView'
 import { SettingsView } from './SettingsView'
+
+// Lazy-load 3D Appearance Studio so opening the Dashboard on other tabs loads zero Three.js
+const AppearanceView = React.lazy(() =>
+  import('./AppearanceView').then((m) => ({ default: m.AppearanceView }))
+)
 
 interface DashboardAppProps {
   snapshot: AppStateSnapshot
@@ -77,6 +82,9 @@ function getInitialDashboardTab(): DashboardTab {
 
 export const DashboardApp: React.FC<DashboardAppProps> = ({ snapshot, resolvedTheme }) => {
   const [activeTab, setActiveTab] = useState<DashboardTab>(getInitialDashboardTab)
+  const [dndMenuOpen, setDndMenuOpen] = useState(false)
+  const [, setDndTick] = useState(0)
+  const dndMenuRef = useRef<HTMLDivElement | null>(null)
   const bridge = useMemo(() => getBridge(), [])
   const palette = ACCENT_TOKENS[snapshot.settings.accent] ?? ACCENT_TOKENS.iris
   const isMac = snapshot.platform === 'darwin'
@@ -86,6 +94,76 @@ export const DashboardApp: React.FC<DashboardAppProps> = ({ snapshot, resolvedTh
       setActiveTab(tab)
     })
   }, [bridge])
+
+  // Cmd/Ctrl + 1..6 quick tab navigation
+  useEffect(() => {
+    const onKeyDown = (e: KeyboardEvent): void => {
+      if (!(e.metaKey || e.ctrlKey) || e.altKey || e.shiftKey) return
+      const target = e.target as HTMLElement | null
+      const tag = target?.tagName
+      if (tag === 'INPUT' || tag === 'TEXTAREA' || tag === 'SELECT' || target?.isContentEditable) {
+        return
+      }
+      const idx = Number.parseInt(e.key, 10) - 1
+      if (idx >= 0 && idx < NAV_ITEMS.length) {
+        e.preventDefault()
+        setActiveTab(NAV_ITEMS[idx].id)
+      }
+    }
+    window.addEventListener('keydown', onKeyDown)
+    return () => window.removeEventListener('keydown', onKeyDown)
+  }, [])
+
+  // Close DND popover on click outside
+  useEffect(() => {
+    if (!dndMenuOpen) return
+    const onClickOutside = (e: MouseEvent): void => {
+      if (dndMenuRef.current && !dndMenuRef.current.contains(e.target as Node)) {
+        setDndMenuOpen(false)
+      }
+    }
+    window.addEventListener('mousedown', onClickOutside)
+    return () => window.removeEventListener('mousedown', onClickOutside)
+  }, [dndMenuOpen])
+
+  // Refresh DND countdown label every 30s while timed DND is active
+  const dnd = snapshot.settings.dnd
+  useEffect(() => {
+    if (!dnd?.enabled || !dnd.until) return
+    const timer = window.setInterval(() => setDndTick((t) => t + 1), 30_000)
+    return () => window.clearInterval(timer)
+  }, [dnd?.enabled, dnd?.until])
+
+  const dndActive = Boolean(
+    dnd?.enabled && (!dnd.until || new Date(dnd.until).getTime() > Date.now())
+  )
+  const dndRemainingLabel = (() => {
+    if (!dndActive) return ''
+    if (!dnd?.until) return '勿扰中'
+    const diffMin = Math.max(1, Math.ceil((new Date(dnd.until).getTime() - Date.now()) / 60_000))
+    return diffMin >= 60 ? `勿扰 ${Math.floor(diffMin / 60)}h${diffMin % 60 ? `${diffMin % 60}m` : ''}` : `勿扰 ${diffMin}m`
+  })()
+
+  const applyDndPreset = (minutes: number | null): void => {
+    if (minutes === 0) {
+      void bridge.updateSettings({
+        dnd: { enabled: false, until: undefined, allowUrgent: dnd?.allowUrgent ?? true }
+      })
+    } else if (minutes === null) {
+      void bridge.updateSettings({
+        dnd: { enabled: true, until: undefined, allowUrgent: dnd?.allowUrgent ?? true }
+      })
+    } else {
+      void bridge.updateSettings({
+        dnd: {
+          enabled: true,
+          until: new Date(Date.now() + minutes * 60_000).toISOString(),
+          allowUrgent: dnd?.allowUrgent ?? true
+        }
+      })
+    }
+    setDndMenuOpen(false)
+  }
 
   const pendingCount = useMemo(
     () => snapshot.notifications.filter((n) => n.status === 'pending').length,
@@ -171,6 +249,85 @@ export const DashboardApp: React.FC<DashboardAppProps> = ({ snapshot, resolvedTh
 
         {/* Right Quick Actions & Window Controls */}
         <div className="dp-no-drag flex items-center gap-1.5">
+          {/* DND Quick Toggle Dropdown */}
+          <div className="relative" ref={dndMenuRef}>
+            <button
+              type="button"
+              onClick={() => setDndMenuOpen((o) => !o)}
+              className="inline-flex cursor-pointer items-center gap-1.5 rounded-lg border px-2.5 py-1.5 text-[11.5px] font-medium transition hover:brightness-110"
+              style={{
+                borderColor: dndActive ? 'rgba(245,158,11,0.45)' : 'var(--dp-border)',
+                background: dndActive ? 'rgba(245,158,11,0.14)' : 'var(--dp-bg-surface)',
+                color: dndActive ? '#FBBF24' : 'var(--dp-text-secondary)'
+              }}
+              title="勿扰模式：开启后自动静音并收起非紧急气泡"
+            >
+              <BellOff className="h-3 w-3" />
+              <span>{dndActive ? dndRemainingLabel : '勿扰'}</span>
+            </button>
+
+            {dndMenuOpen && (
+              <div
+                className="dp-glass-strong absolute top-full right-0 z-50 mt-1.5 w-52 rounded-2xl border p-2 shadow-2xl"
+                style={{
+                  borderColor: 'var(--dp-border-strong)',
+                  background: 'var(--dp-bg-surface)'
+                }}
+              >
+                <div className="px-2 py-1 text-[10.5px] font-semibold" style={{ color: 'var(--dp-text-muted)' }}>
+                  勿扰模式（暂停非紧急弹窗）
+                </div>
+                <div className="mt-1 space-y-0.5">
+                  {[
+                    { label: '开启 30 分钟', minutes: 30 },
+                    { label: '开启 1 小时', minutes: 60 },
+                    { label: '开启 2 小时', minutes: 120 },
+                    { label: '持续开启直至手动关闭', minutes: null }
+                  ].map((opt) => (
+                    <button
+                      key={opt.label}
+                      type="button"
+                      onClick={() => applyDndPreset(opt.minutes)}
+                      className="flex w-full cursor-pointer items-center justify-between rounded-xl px-2.5 py-1.5 text-left text-xs transition hover:bg-[var(--dp-hover-bg)]"
+                      style={{ color: 'var(--dp-text-primary)' }}
+                    >
+                      <span>{opt.label}</span>
+                    </button>
+                  ))}
+                  {dndActive && (
+                    <button
+                      type="button"
+                      onClick={() => applyDndPreset(0)}
+                      className="flex w-full cursor-pointer items-center justify-between rounded-xl px-2.5 py-1.5 text-left text-xs font-medium text-emerald-400 transition hover:bg-emerald-500/12"
+                    >
+                      <span>立即关闭勿扰</span>
+                    </button>
+                  )}
+                </div>
+                <label
+                  className="mt-1.5 flex cursor-pointer items-center justify-between border-t px-2 pt-2 text-[11px]"
+                  style={{ borderColor: 'var(--dp-border)', color: 'var(--dp-text-secondary)' }}
+                >
+                  <span>允许紧急提醒穿透</span>
+                  <input
+                    type="checkbox"
+                    checked={dnd?.allowUrgent !== false}
+                    onChange={(e) =>
+                      void bridge.updateSettings({
+                        dnd: {
+                          enabled: Boolean(dnd?.enabled),
+                          until: dnd?.until,
+                          allowUrgent: e.target.checked
+                        }
+                      })
+                    }
+                    style={{ accentColor: palette.primary }}
+                  />
+                </label>
+              </div>
+            )}
+          </div>
+
           <button
             type="button"
             onClick={() => void bridge.openCapture()}
@@ -220,7 +377,7 @@ export const DashboardApp: React.FC<DashboardAppProps> = ({ snapshot, resolvedTh
               <button
                 type="button"
                 onClick={() => bridge.minimizeWindow()}
-                className="flex h-7 w-7 cursor-pointer items-center justify-center rounded-lg transition hover:bg-white/10"
+                className="flex h-7 w-7 cursor-pointer items-center justify-center rounded-lg transition hover:bg-[var(--dp-hover-bg)]"
                 style={{ color: 'var(--dp-text-secondary)' }}
                 title="最小化"
               >
@@ -229,7 +386,7 @@ export const DashboardApp: React.FC<DashboardAppProps> = ({ snapshot, resolvedTh
               <button
                 type="button"
                 onClick={() => bridge.maximizeWindow()}
-                className="flex h-7 w-7 cursor-pointer items-center justify-center rounded-lg transition hover:bg-white/10"
+                className="flex h-7 w-7 cursor-pointer items-center justify-center rounded-lg transition hover:bg-[var(--dp-hover-bg)]"
                 style={{ color: 'var(--dp-text-secondary)' }}
                 title="最大化/还原"
               >
@@ -363,7 +520,20 @@ export const DashboardApp: React.FC<DashboardAppProps> = ({ snapshot, resolvedTh
             {activeTab === 'notifications' && <NotificationsView snapshot={snapshot} />}
             {activeTab === 'todos' && <TodosView snapshot={snapshot} />}
             {activeTab === 'notes' && <NotesView snapshot={snapshot} />}
-            {activeTab === 'appearance' && <AppearanceView snapshot={snapshot} />}
+            {activeTab === 'appearance' && (
+              <Suspense
+                fallback={
+                  <div
+                    className="dp-glass-card flex h-64 items-center justify-center rounded-2xl text-xs"
+                    style={{ color: 'var(--dp-text-secondary)' }}
+                  >
+                    正在加载 3D 外观工坊...
+                  </div>
+                }
+              >
+                <AppearanceView snapshot={snapshot} />
+              </Suspense>
+            )}
             {activeTab === 'integrations' && <IntegrationsView snapshot={snapshot} />}
             {activeTab === 'settings' && <SettingsView snapshot={snapshot} />}
           </div>

@@ -6,6 +6,7 @@ import {
   EyeOff,
   LayoutGrid,
   Loader2,
+  Pencil,
   Save,
   Sparkles,
   Trash2,
@@ -274,6 +275,7 @@ export const AppearanceView: React.FC<AppearanceViewProps> = ({ snapshot }) => {
                   urgency={previewMood === 'alert' ? 'urgent' : 'normal'}
                   pulseTrigger={pulseCount}
                   interactiveOrbit
+                  powerSaveFps={settings.powerSaveFps}
                   onModelError={setImportError}
                 />
               </div>
@@ -435,7 +437,8 @@ export const AppearanceView: React.FC<AppearanceViewProps> = ({ snapshot }) => {
                 onChange={(e) =>
                   void bridge.updateSettings({ scale: Number.parseFloat(e.target.value) })
                 }
-                className="mt-2 w-full accent-indigo-500 cursor-pointer"
+                className="mt-2 w-full cursor-pointer"
+                style={{ accentColor: palette.primary }}
               />
             </div>
           </div>
@@ -469,6 +472,7 @@ export const AppearanceView: React.FC<AppearanceViewProps> = ({ snapshot }) => {
                 value={aiPrompt}
                 onChange={(e) => setAiPrompt(e.target.value)}
                 onKeyDown={(e) => {
+                  if (e.nativeEvent.isComposing || e.keyCode === 229) return
                   if (e.key === 'Enter') void handleGenerateBlueprint()
                 }}
                 placeholder="描述你想要的 3D 潮玩萌宠：物种、颜色、材质、配饰..."
@@ -735,15 +739,26 @@ export const AppearanceView: React.FC<AppearanceViewProps> = ({ snapshot }) => {
                         </div>
                       </div>
                     </button>
-                    <button
-                      type="button"
-                      onClick={() => void bridge.deletePetBlueprint(bp.id)}
-                      className="ml-2 cursor-pointer rounded-lg p-1.5 hover:bg-rose-500/15 hover:text-rose-400"
-                      style={{ color: 'var(--dp-text-muted)' }}
-                      title="删除定制形象"
-                    >
-                      <Trash2 className="h-3.5 w-3.5" />
-                    </button>
+                    <div className="ml-2 flex shrink-0 items-center gap-0.5">
+                      <button
+                        type="button"
+                        onClick={() => setDraftBlueprint({ ...bp })}
+                        className="cursor-pointer rounded-lg p-1.5 hover:bg-[var(--dp-hover-bg)]"
+                        style={{ color: 'var(--dp-text-secondary)' }}
+                        title="微调此定制形象"
+                      >
+                        <Pencil className="h-3.5 w-3.5" />
+                      </button>
+                      <button
+                        type="button"
+                        onClick={() => void bridge.deletePetBlueprint(bp.id)}
+                        className="cursor-pointer rounded-lg p-1.5 hover:bg-rose-500/15 hover:text-rose-400"
+                        style={{ color: 'var(--dp-text-muted)' }}
+                        title="删除定制形象"
+                      >
+                        <Trash2 className="h-3.5 w-3.5" />
+                      </button>
+                    </div>
                   </div>
                 )
               })}
@@ -837,7 +852,11 @@ export const AppearanceView: React.FC<AppearanceViewProps> = ({ snapshot }) => {
             e.preventDefault()
             setDraggingFile(true)
           }}
-          onDragLeave={() => setDraggingFile(false)}
+          onDragLeave={(e) => {
+            if (!e.currentTarget.contains(e.relatedTarget as Node | null)) {
+              setDraggingFile(false)
+            }
+          }}
           onDrop={(e) => void handleDropGlb(e)}
           className="dp-glass-card flex flex-wrap items-center justify-between gap-3 rounded-2xl border-dashed p-4 transition"
           style={{

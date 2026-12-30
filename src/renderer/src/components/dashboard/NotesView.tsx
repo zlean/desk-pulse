@@ -37,6 +37,8 @@ export const NotesView: React.FC<NotesViewProps> = ({ snapshot }) => {
   const [editingId, setEditingId] = useState<string | null>(null)
   const [editTitle, setEditTitle] = useState('')
   const [editContent, setEditContent] = useState('')
+  const [editCategory, setEditCategory] = useState<NoteCategory>('daily')
+  const [editTagsInput, setEditTagsInput] = useState('')
   const [copiedId, setCopiedId] = useState<string | null>(null)
 
   const bridge = useMemo(() => getBridge(), [])
@@ -120,14 +122,22 @@ export const NotesView: React.FC<NotesViewProps> = ({ snapshot }) => {
     setEditingId(note.id)
     setEditTitle(note.title ?? '')
     setEditContent(note.content)
+    setEditCategory(note.category)
+    setEditTagsInput(note.tags.join(', '))
   }
 
   const saveEdit = async (id: string): Promise<void> => {
     if (!editContent.trim()) return
+    const tags = editTagsInput
+      .split(/[,，\s]+/)
+      .map((s) => s.replace(/^#/, '').trim())
+      .filter(Boolean)
     await bridge.updateNote({
       id,
       title: editTitle.trim(),
-      content: editContent.trim()
+      content: editContent.trim(),
+      category: editCategory,
+      tags
     })
     setEditingId(null)
   }
@@ -314,6 +324,17 @@ export const NotesView: React.FC<NotesViewProps> = ({ snapshot }) => {
             className="w-44 bg-transparent text-xs outline-none"
             style={{ color: 'var(--dp-text-primary)' }}
           />
+          {search && (
+            <button
+              type="button"
+              onClick={() => setSearch('')}
+              className="flex h-4 w-4 cursor-pointer items-center justify-center rounded-full hover:bg-[var(--dp-hover-bg)]"
+              style={{ color: 'var(--dp-text-muted)' }}
+              title="清除搜索"
+            >
+              <X className="h-3 w-3" />
+            </button>
+          )}
         </div>
       </div>
 
@@ -370,7 +391,19 @@ export const NotesView: React.FC<NotesViewProps> = ({ snapshot }) => {
                   </div>
 
                   {isEditing ? (
-                    <div className="mt-3 space-y-2">
+                    <div
+                      className="mt-3 space-y-2"
+                      onKeyDown={(e) => {
+                        if (e.nativeEvent.isComposing || e.keyCode === 229) return
+                        if ((e.metaKey || e.ctrlKey) && e.key === 'Enter') {
+                          e.preventDefault()
+                          void saveEdit(note.id)
+                        } else if (e.key === 'Escape') {
+                          e.preventDefault()
+                          setEditingId(null)
+                        }
+                      }}
+                    >
                       <input
                         value={editTitle}
                         onChange={(e) => setEditTitle(e.target.value)}
@@ -393,25 +426,62 @@ export const NotesView: React.FC<NotesViewProps> = ({ snapshot }) => {
                           color: 'var(--dp-text-primary)'
                         }}
                       />
-                      <div className="flex justify-end gap-1.5">
-                        <button
-                          type="button"
-                          onClick={() => setEditingId(null)}
-                          className="inline-flex cursor-pointer items-center gap-1 rounded-lg px-2.5 py-1 text-xs"
-                          style={{ color: 'var(--dp-text-muted)' }}
-                        >
-                          <X className="h-3 w-3" />
-                          取消
-                        </button>
-                        <button
-                          type="button"
-                          onClick={() => void saveEdit(note.id)}
-                          className="inline-flex cursor-pointer items-center gap-1 rounded-lg px-2.5 py-1 text-xs font-semibold text-white"
-                          style={{ background: palette.primary }}
-                        >
-                          <Check className="h-3 w-3" />
-                          保存
-                        </button>
+                      <div className="flex flex-wrap items-center gap-1.5">
+                        {(Object.keys(NOTE_CATEGORY_META) as NoteCategory[]).map((cat) => {
+                          const meta = NOTE_CATEGORY_META[cat]
+                          const active = editCategory === cat
+                          return (
+                            <button
+                              key={cat}
+                              type="button"
+                              onClick={() => setEditCategory(cat)}
+                              className="cursor-pointer rounded-full border px-2 py-0.5 text-[10.5px] font-medium transition"
+                              style={{
+                                borderColor: active ? meta.color : 'var(--dp-border)',
+                                background: active ? `${meta.color}22` : 'var(--dp-bg-input)',
+                                color: active ? meta.color : 'var(--dp-text-secondary)'
+                              }}
+                            >
+                              {meta.label}
+                            </button>
+                          )
+                        })}
+                        <input
+                          value={editTagsInput}
+                          onChange={(e) => setEditTagsInput(e.target.value)}
+                          placeholder="#标签 (逗号或空格分隔)"
+                          className="min-w-[120px] flex-1 rounded-lg border px-2 py-0.5 text-[11px] outline-none"
+                          style={{
+                            borderColor: 'var(--dp-border)',
+                            background: 'var(--dp-bg-input)',
+                            color: 'var(--dp-text-primary)'
+                          }}
+                        />
+                      </div>
+                      <div className="flex items-center justify-between gap-1.5">
+                        <span className="text-[10px]" style={{ color: 'var(--dp-text-muted)' }}>
+                          ⌘/Ctrl+Enter 保存 · Esc 取消
+                        </span>
+                        <div className="flex gap-1.5">
+                          <button
+                            type="button"
+                            onClick={() => setEditingId(null)}
+                            className="inline-flex cursor-pointer items-center gap-1 rounded-lg px-2.5 py-1 text-xs"
+                            style={{ color: 'var(--dp-text-muted)' }}
+                          >
+                            <X className="h-3 w-3" />
+                            取消
+                          </button>
+                          <button
+                            type="button"
+                            onClick={() => void saveEdit(note.id)}
+                            className="inline-flex cursor-pointer items-center gap-1 rounded-lg px-2.5 py-1 text-xs font-semibold text-white"
+                            style={{ background: palette.primary }}
+                          >
+                            <Check className="h-3 w-3" />
+                            保存
+                          </button>
+                        </div>
                       </div>
                     </div>
                   ) : (
@@ -438,22 +508,31 @@ export const NotesView: React.FC<NotesViewProps> = ({ snapshot }) => {
                   style={{ borderColor: 'var(--dp-border)' }}
                 >
                   <div className="flex flex-wrap gap-1">
-                    {note.tags.map((tag) => (
-                      <span
-                        key={tag}
-                        className="rounded-md px-1.5 py-0.5 text-[10.5px]"
-                        style={{ background: 'var(--dp-bg-input)', color: 'var(--dp-text-muted)' }}
-                      >
-                        #{tag}
-                      </span>
-                    ))}
+                    {note.tags.map((tag) => {
+                      const isTagActive = search.trim().toLowerCase() === tag.toLowerCase()
+                      return (
+                        <button
+                          key={tag}
+                          type="button"
+                          onClick={() => setSearch(isTagActive ? '' : tag)}
+                          className="cursor-pointer rounded-md px-1.5 py-0.5 text-[10.5px] transition hover:brightness-115"
+                          style={{
+                            background: isTagActive ? 'var(--dp-accent-soft)' : 'var(--dp-bg-input)',
+                            color: isTagActive ? palette.secondary : 'var(--dp-text-muted)'
+                          }}
+                          title={isTagActive ? '点击取消标签筛选' : `按 #${tag} 筛选`}
+                        >
+                          #{tag}
+                        </button>
+                      )
+                    })}
                   </div>
 
                   <div className="flex items-center gap-0.5 opacity-75 transition group-hover:opacity-100">
                     <button
                       type="button"
                       onClick={() => void bridge.updateNote({ id: note.id, pinned: !note.pinned })}
-                      className="flex h-7 w-7 cursor-pointer items-center justify-center rounded-lg hover:bg-white/10"
+                      className="flex h-7 w-7 cursor-pointer items-center justify-center rounded-lg hover:bg-[var(--dp-hover-bg)]"
                       style={{ color: note.pinned ? '#FBBF24' : 'var(--dp-text-muted)' }}
                       title={note.pinned ? '取消置顶' : '置顶笔记'}
                     >
@@ -462,7 +541,7 @@ export const NotesView: React.FC<NotesViewProps> = ({ snapshot }) => {
                     <button
                       type="button"
                       onClick={() => void convertToTodo(note)}
-                      className="flex h-7 w-7 cursor-pointer items-center justify-center rounded-lg hover:bg-white/10"
+                      className="flex h-7 w-7 cursor-pointer items-center justify-center rounded-lg hover:bg-[var(--dp-hover-bg)]"
                       style={{ color: palette.secondary }}
                       title="一键转为 30 分钟后 Todo 提醒"
                     >
@@ -471,7 +550,7 @@ export const NotesView: React.FC<NotesViewProps> = ({ snapshot }) => {
                     <button
                       type="button"
                       onClick={() => startEdit(note)}
-                      className="flex h-7 w-7 cursor-pointer items-center justify-center rounded-lg hover:bg-white/10"
+                      className="flex h-7 w-7 cursor-pointer items-center justify-center rounded-lg hover:bg-[var(--dp-hover-bg)]"
                       style={{ color: 'var(--dp-text-muted)' }}
                       title="编辑"
                     >
@@ -484,7 +563,7 @@ export const NotesView: React.FC<NotesViewProps> = ({ snapshot }) => {
                         setCopiedId(note.id)
                         setTimeout(() => setCopiedId(null), 1400)
                       }}
-                      className="flex h-7 w-7 cursor-pointer items-center justify-center rounded-lg hover:bg-white/10"
+                      className="flex h-7 w-7 cursor-pointer items-center justify-center rounded-lg hover:bg-[var(--dp-hover-bg)]"
                       style={{ color: copiedId === note.id ? '#34D399' : 'var(--dp-text-muted)' }}
                       title="复制正文"
                     >

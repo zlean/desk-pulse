@@ -1,4 +1,4 @@
-import React, { useEffect, useRef } from 'react'
+import React, { useEffect, useRef, useState } from 'react'
 import { Canvas } from '@react-three/fiber'
 import { ContactShadows, Environment, Lightformer, OrbitControls } from '@react-three/drei'
 import * as THREE from 'three'
@@ -26,6 +26,7 @@ interface PetStage3DProps {
   pulseTrigger?: number
   interactiveOrbit?: boolean
   globalGaze?: boolean
+  powerSaveFps?: boolean
   onModelError?: (message: string | null) => void
   className?: string
 }
@@ -65,12 +66,22 @@ export const PetStage3D: React.FC<PetStage3DProps> = ({
   pulseTrigger = 0,
   interactiveOrbit = false,
   globalGaze = false,
+  powerSaveFps = true,
   onModelError,
   className = 'h-full w-full'
 }) => {
   const pointerRef = useRef({ x: 0, y: 0 })
   const containerRef = useRef<HTMLDivElement>(null)
+  const [pageVisible, setPageVisible] = useState(
+    () => (typeof document === 'undefined' ? true : !document.hidden)
+  )
   const palette = ACCENT_TOKENS[accent] ?? ACCENT_TOKENS.iris
+
+  useEffect(() => {
+    const onVisibility = (): void => setPageVisible(!document.hidden)
+    document.addEventListener('visibilitychange', onVisibility)
+    return () => document.removeEventListener('visibilitychange', onVisibility)
+  }, [])
 
   useEffect(() => {
     if (globalGaze) {
@@ -110,21 +121,30 @@ export const PetStage3D: React.FC<PetStage3DProps> = ({
     <div ref={containerRef} className={className}>
       <CanvasErrorBoundary>
         <Canvas
-          shadows
-          dpr={[1, 2]}
+          frameloop={pageVisible ? 'always' : 'never'}
+          dpr={powerSaveFps ? [1, 1.5] : [1, 2]}
           camera={{ position: [0, 0.14, 4.1], fov: 34 }}
           gl={{
             alpha: true,
             antialias: true,
             toneMapping: THREE.ACESFilmicToneMapping,
             toneMappingExposure: 1.12,
-            powerPreference: 'high-performance'
+            powerPreference: 'default'
+          }}
+          onCreated={({ gl }) => {
+            gl.domElement.addEventListener(
+              'webglcontextlost',
+              (event) => {
+                event.preventDefault()
+              },
+              false
+            )
           }}
           style={{ background: 'transparent' }}
         >
           {/* Studio three-point lighting + custom softbox HDR environment */}
           <ambientLight intensity={0.45} />
-          <directionalLight position={[3.2, 4.5, 4.0]} intensity={1.25} color="#FFF8F0" castShadow />
+          <directionalLight position={[3.2, 4.5, 4.0]} intensity={1.25} color="#FFF8F0" />
           <directionalLight position={[-3.5, 2.0, -2.5]} intensity={0.65} color="#BAE6FD" />
           <pointLight position={[0, -1.6, 2.2]} intensity={0.4} color={palette.secondary} />
 
@@ -192,6 +212,8 @@ export const PetStage3D: React.FC<PetStage3DProps> = ({
             scale={3.6}
             blur={2.4}
             far={2.6}
+            frames={1}
+            resolution={256}
           />
 
           {interactiveOrbit && (

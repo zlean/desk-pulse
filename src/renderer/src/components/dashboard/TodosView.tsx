@@ -1,4 +1,4 @@
-import React, { useMemo, useState } from 'react'
+import React, { useEffect, useMemo, useState } from 'react'
 import {
   AlertTriangle,
   BellRing,
@@ -9,11 +9,13 @@ import {
   Copy,
   Flag,
   Loader2,
+  Pause,
   Pencil,
   Play,
   Plus,
   Repeat,
   Save,
+  Search,
   Sparkles,
   Square,
   Terminal,
@@ -109,6 +111,7 @@ interface EditDraft {
   id: string
   title: string
   notes: string
+  tagsInput: string
   manualDue: string
   priority: TodoPriority
   repeat: TodoRepeat
@@ -117,11 +120,23 @@ interface EditDraft {
   script: TodoScriptDraft
 }
 
+function parseTagsInput(raw: string): string[] {
+  return Array.from(
+    new Set(
+      raw
+        .split(/[,，\s]+/)
+        .map((s) => s.replace(/^#/, '').trim())
+        .filter(Boolean)
+    )
+  )
+}
+
 export const TodosView: React.FC<TodosViewProps> = ({ snapshot }) => {
   const defaultTimeout = snapshot.settings.scriptDefaultTimeoutSeconds ?? 60
 
   const [quickText, setQuickText] = useState('')
   const [notes, setNotes] = useState('')
+  const [tagsInput, setTagsInput] = useState('')
   const [manualDue, setManualDue] = useState('')
   const [priority, setPriority] = useState<TodoPriority>('medium')
   const [repeat, setRepeat] = useState<TodoRepeat>('none')
@@ -133,8 +148,13 @@ export const TodosView: React.FC<TodosViewProps> = ({ snapshot }) => {
   const [showAdvanced, setShowAdvanced] = useState(false)
   const [formError, setFormError] = useState<string | null>(null)
   const [filter, setFilter] = useState<TodoFilter>('active')
+  const [search, setSearch] = useState('')
   const [aiParsing, setAiParsing] = useState(false)
   const [aiNotice, setAiNotice] = useState<string | null>(null)
+  const [actionToast, setActionToast] = useState<string | null>(null)
+  const [confirmDeleteId, setConfirmDeleteId] = useState<string | null>(null)
+  const [confirmClearCompleted, setConfirmClearCompleted] = useState(false)
+  const [, setClockTick] = useState(0)
 
   const [expandedLogsIds, setExpandedLogsIds] = useState<Record<string, boolean>>({})
   const [editing, setEditing] = useState<EditDraft | null>(null)
@@ -143,6 +163,31 @@ export const TodosView: React.FC<TodosViewProps> = ({ snapshot }) => {
 
   const bridge = useMemo(() => getBridge(), [])
   const palette = ACCENT_TOKENS[snapshot.settings.accent] ?? ACCENT_TOKENS.iris
+
+  // Keep relative countdown badges fresh every 30s without waiting for IPC state changes
+  useEffect(() => {
+    const timer = window.setInterval(() => setClockTick((n) => n + 1), 30_000)
+    return () => window.clearInterval(timer)
+  }, [])
+
+  // Auto-dismiss transient feedback toast
+  useEffect(() => {
+    if (!actionToast) return
+    const timer = window.setTimeout(() => setActionToast(null), 3500)
+    return () => window.clearTimeout(timer)
+  }, [actionToast])
+
+  useEffect(() => {
+    if (!confirmDeleteId) return
+    const timer = window.setTimeout(() => setConfirmDeleteId(null), 4000)
+    return () => window.clearTimeout(timer)
+  }, [confirmDeleteId])
+
+  useEffect(() => {
+    if (!confirmClearCompleted) return
+    const timer = window.setTimeout(() => setConfirmClearCompleted(false), 4000)
+    return () => window.clearTimeout(timer)
+  }, [confirmClearCompleted])
 
   const runsByTodo = useMemo(() => {
     const map = new Map<string, ScriptRunRecord[]>()
@@ -218,11 +263,13 @@ export const TodosView: React.FC<TodosViewProps> = ({ snapshot }) => {
       repeatIntervalMinutes:
         repeat === 'interval' && Number.isFinite(intervalNum) ? intervalNum : undefined,
       cronExpression: repeat === 'cron' ? cronExpression.trim() : undefined,
-      script: draftToScriptConfig(scriptDraft)
+      script: draftToScriptConfig(scriptDraft),
+      tags: parseTagsInput(tagsInput)
     })
 
     setQuickText('')
     setNotes('')
+    setTagsInput('')
     setManualDue('')
     setRepeat('none')
     setIntervalMinutes('30')
@@ -235,6 +282,13 @@ export const TodosView: React.FC<TodosViewProps> = ({ snapshot }) => {
   const handleAiSmartAdd = async (overrideText?: string): Promise<void> => {
     const raw = (overrideText ?? quickText).trim()
     if (!raw || aiParsing) return
+    setFormError(null)
+    const scriptErr = validateScriptDraft(scriptDraft)
+    if (scriptErr) {
+      setFormError(scriptErr)
+      setShowAdvanced(true)
+      return
+    }
     setAiParsing(true)
     setAiNotice(null)
     try {
@@ -245,6 +299,7 @@ export const TodosView: React.FC<TodosViewProps> = ({ snapshot }) => {
       }
       const manualDueIso = manualDue ? new Date(manualDue).toISOString() : undefined
       const fallbackIntervalNum = Number.parseInt(intervalMinutes.trim(), 10)
+      const manualTags = parseTagsInput(tagsInput)
       const mergedItems = parsed.items.map((it) => {
         if (it.kind !== 'todo') return it
         const aiHasRepeat = Boolean(it.repeat && it.repeat !== 'none')
@@ -263,19 +318,65 @@ export const TodosView: React.FC<TodosViewProps> = ({ snapshot }) => {
             effectiveRepeat === 'cron'
               ? it.cronExpression ?? (cronExpression.trim() || undefined)
               : undefined,
-          content: it.content || notes.trim() || undefined
+          content: it.content || notes.trim() || undefined,
+          tags: Array.from(new Set([...(it.tags ?? []), ...manualTags]))
         }
       })
-      const res = await bridge.commitParsedItems(mergedItems)
+
+      let todosCreated = 0
+      let notesCreated = 0
+      const attachedScript = draftToScriptConfig(scriptDraft)
+      if (attachedScript) {
+        // Attach the enabled Python script draft to the first parsed todo
+        let scriptAttached = false
+        for (const it of mergedItems) {
+          if (it.kind === 'todo') {
+            await bridge.createTodo({
+              title: it.title,
+              notes: it.content,
+              dueAt: it.remindAt,
+              remindAt: it.remindAt,
+              priority: it.priority ?? 'medium',
+              repeat: it.repeat ?? 'none',
+              repeatIntervalMinutes: it.repeatIntervalMinutes,
+              cronExpression: it.cronExpression,
+              tags: it.tags,
+              script: !scriptAttached ? attachedScript : undefined
+            })
+            scriptAttached = true
+            todosCreated += 1
+          } else {
+            await bridge.createNote({
+              title: it.title,
+              content: it.content || it.title,
+              category: it.category ?? 'daily',
+              tags: it.tags,
+              source: 'ai'
+            })
+            notesCreated += 1
+          }
+        }
+      } else {
+        const res = await bridge.commitParsedItems(mergedItems)
+        todosCreated = res.todosCreated
+        notesCreated = res.notesCreated
+      }
+
       setQuickText('')
       setNotes('')
+      setTagsInput('')
       setManualDue('')
       setRepeat('none')
       setPriority('medium')
+      if (attachedScript) {
+        setScriptDraft(createEmptyScriptDraft(defaultTimeout))
+      }
       setAiNotice(
         `${parsed.warning ? `${parsed.warning} · ` : ''}已通过${
           parsed.engine === 'llm' ? ' AI 模型' : '本地语义引擎'
-        }创建 ${res.todosCreated} 条待办${res.notesCreated > 0 ? ` + ${res.notesCreated} 条随手记` : ''}`
+        }创建 ${todosCreated} 条待办${attachedScript ? '（已挂载 Python 脚本）' : ''}${
+          notesCreated > 0 ? ` + ${notesCreated} 条随手记` : ''
+        }`
       )
     } catch (err) {
       setAiNotice(err instanceof Error ? err.message : 'AI 解析失败')
@@ -290,6 +391,7 @@ export const TodosView: React.FC<TodosViewProps> = ({ snapshot }) => {
       id: todo.id,
       title: todo.title,
       notes: todo.notes || '',
+      tagsInput: (todo.tags ?? []).join(', '),
       manualDue: toDatetimeLocalValue(todo.remindAt ?? todo.dueAt),
       priority: todo.priority,
       repeat: todo.repeat,
@@ -330,6 +432,7 @@ export const TodosView: React.FC<TodosViewProps> = ({ snapshot }) => {
       id: editing.id,
       title: editing.title.trim(),
       notes: editing.notes.trim(),
+      tags: parseTagsInput(editing.tagsInput),
       dueAt: dueIso,
       remindAt: dueIso,
       priority: editing.priority,
@@ -340,6 +443,35 @@ export const TodosView: React.FC<TodosViewProps> = ({ snapshot }) => {
       script: draftToScriptConfig(editing.script) ?? null
     })
     setEditing(null)
+  }
+
+  const handleToggleComplete = async (todo: TodoItem): Promise<void> => {
+    const nextCompleted = !todo.completed
+    const updated = await bridge.updateTodo({ id: todo.id, completed: nextCompleted })
+    if (nextCompleted && todo.repeat !== 'none') {
+      const nextTime = updated?.remindAt ? `（下次：${formatScheduleTime(updated.remindAt)}）` : ''
+      setActionToast(`「${todo.title}」本次已完成，已自动推进到下一周期${nextTime}`)
+    }
+  }
+
+  const handleDeleteTodo = async (todo: TodoItem): Promise<void> => {
+    if (todo.script?.enabled && confirmDeleteId !== todo.id) {
+      setConfirmDeleteId(todo.id)
+      return
+    }
+    setConfirmDeleteId(null)
+    await bridge.deleteTodo(todo.id)
+  }
+
+  const handleClearCompleted = async (): Promise<void> => {
+    if (!confirmClearCompleted) {
+      setConfirmClearCompleted(true)
+      return
+    }
+    setConfirmClearCompleted(false)
+    const completed = snapshot.todos.filter((t) => t.completed)
+    await Promise.all(completed.map((t) => bridge.deleteTodo(t.id)))
+    setActionToast(`已清理 ${completed.length} 条已完成待办`)
   }
 
   const triggerTodoNow = async (todo: TodoItem): Promise<void> => {
@@ -372,13 +504,19 @@ export const TodosView: React.FC<TodosViewProps> = ({ snapshot }) => {
   }
 
   const filteredTodos = useMemo(() => {
+    const q = search.trim().toLowerCase()
     const list = snapshot.todos.filter((t) => {
-      if (filter === 'completed') return t.completed
-      if (t.completed) return false
-      if (filter === 'scheduled') return Boolean(t.remindAt)
-      if (filter === 'script') return Boolean(t.script?.enabled)
-      if (filter === 'high') return t.priority === 'high'
-      return true
+      if (filter === 'completed' && !t.completed) return false
+      if (filter !== 'completed' && t.completed) return false
+      if (filter === 'scheduled' && !t.remindAt) return false
+      if (filter === 'script' && !t.script?.enabled) return false
+      if (filter === 'high' && t.priority !== 'high') return false
+      if (!q) return true
+      return (
+        t.title.toLowerCase().includes(q) ||
+        (t.notes ?? '').toLowerCase().includes(q) ||
+        (t.tags ?? []).some((tag) => tag.toLowerCase().includes(q))
+      )
     })
     return list.sort((a, b) => {
       if (a.remindAt && b.remindAt) {
@@ -388,7 +526,7 @@ export const TodosView: React.FC<TodosViewProps> = ({ snapshot }) => {
       if (b.remindAt) return 1
       return new Date(b.createdAt).getTime() - new Date(a.createdAt).getTime()
     })
-  }, [snapshot.todos, filter])
+  }, [snapshot.todos, filter, search])
 
   const quickTimePresets = [
     { label: '5 分钟后', minutes: 5 },
@@ -741,22 +879,41 @@ export const TodosView: React.FC<TodosViewProps> = ({ snapshot }) => {
               </div>
             )}
 
-            <div>
-              <label className="mb-1 block text-[11px]" style={{ color: 'var(--dp-text-muted)' }}>
-                备注说明（支持粘贴 https:// 链接，提醒气泡里可直接点击跳转）
-              </label>
-              <input
-                type="text"
-                value={notes}
-                onChange={(e) => setNotes(e.target.value)}
-                placeholder="可选：补充背景或相关文档链接..."
-                className="w-full rounded-xl border px-3 py-1.5 text-xs outline-none"
-                style={{
-                  borderColor: 'var(--dp-border-strong)',
-                  background: 'var(--dp-bg-input)',
-                  color: 'var(--dp-text-primary)'
-                }}
-              />
+            <div className="grid grid-cols-1 gap-3 md:grid-cols-12">
+              <div className="md:col-span-8">
+                <label className="mb-1 block text-[11px]" style={{ color: 'var(--dp-text-muted)' }}>
+                  备注说明（支持粘贴 https:// 链接，提醒气泡里可直接点击跳转）
+                </label>
+                <input
+                  type="text"
+                  value={notes}
+                  onChange={(e) => setNotes(e.target.value)}
+                  placeholder="可选：补充背景或相关文档链接..."
+                  className="w-full rounded-xl border px-3 py-1.5 text-xs outline-none"
+                  style={{
+                    borderColor: 'var(--dp-border-strong)',
+                    background: 'var(--dp-bg-input)',
+                    color: 'var(--dp-text-primary)'
+                  }}
+                />
+              </div>
+              <div className="md:col-span-4">
+                <label className="mb-1 block text-[11px]" style={{ color: 'var(--dp-text-muted)' }}>
+                  标签（逗号或空格分隔）
+                </label>
+                <input
+                  type="text"
+                  value={tagsInput}
+                  onChange={(e) => setTagsInput(e.target.value)}
+                  placeholder="#巡检 #工作"
+                  className="w-full rounded-xl border px-3 py-1.5 text-xs outline-none"
+                  style={{
+                    borderColor: 'var(--dp-border-strong)',
+                    background: 'var(--dp-bg-input)',
+                    color: 'var(--dp-text-primary)'
+                  }}
+                />
+              </div>
             </div>
 
             {/* Python Script Linkage Editor */}
@@ -770,43 +927,108 @@ export const TodosView: React.FC<TodosViewProps> = ({ snapshot }) => {
         )}
       </form>
 
-      {/* Filter Tabs */}
-      <div className="flex flex-wrap items-center gap-2">
-        {(
-          [
-            { id: 'active', label: `进行中 (${snapshot.todos.filter((t) => !t.completed).length})` },
-            {
-              id: 'scheduled',
-              label: `已设强提醒 (${snapshot.todos.filter((t) => !t.completed && t.remindAt).length})`
-            },
-            {
-              id: 'script',
-              label: `Python 脚本 (${snapshot.todos.filter((t) => !t.completed && t.script?.enabled).length})`
-            },
-            {
-              id: 'high',
-              label: `高优先级 (${snapshot.todos.filter((t) => !t.completed && t.priority === 'high').length})`
-            },
-            { id: 'completed', label: `已完成 (${snapshot.todos.filter((t) => t.completed).length})` }
-          ] as Array<{ id: TodoFilter; label: string }>
-        ).map((t) => {
-          const active = filter === t.id
-          return (
+      {actionToast && (
+        <div
+          className="flex items-center justify-between rounded-2xl border px-4 py-2.5 text-xs font-medium"
+          style={{
+            borderColor: `${palette.primary}55`,
+            background: 'var(--dp-accent-soft)',
+            color: palette.secondary
+          }}
+        >
+          <span>{actionToast}</span>
+          <button
+            type="button"
+            onClick={() => setActionToast(null)}
+            className="cursor-pointer opacity-70 hover:opacity-100"
+          >
+            <X className="h-3.5 w-3.5" />
+          </button>
+        </div>
+      )}
+
+      {/* Filter Tabs & Search */}
+      <div className="flex flex-wrap items-center justify-between gap-2.5">
+        <div className="flex flex-wrap items-center gap-2">
+          {(
+            [
+              { id: 'active', label: `进行中 (${snapshot.todos.filter((t) => !t.completed).length})` },
+              {
+                id: 'scheduled',
+                label: `已设强提醒 (${snapshot.todos.filter((t) => !t.completed && t.remindAt).length})`
+              },
+              {
+                id: 'script',
+                label: `Python 脚本 (${snapshot.todos.filter((t) => !t.completed && t.script?.enabled).length})`
+              },
+              {
+                id: 'high',
+                label: `高优先级 (${snapshot.todos.filter((t) => !t.completed && t.priority === 'high').length})`
+              },
+              { id: 'completed', label: `已完成 (${snapshot.todos.filter((t) => t.completed).length})` }
+            ] as Array<{ id: TodoFilter; label: string }>
+          ).map((t) => {
+            const active = filter === t.id
+            return (
+              <button
+                key={t.id}
+                type="button"
+                onClick={() => setFilter(t.id)}
+                className="cursor-pointer rounded-full border px-3.5 py-1.5 text-xs font-medium transition"
+                style={{
+                  borderColor: active ? palette.primary : 'var(--dp-border)',
+                  background: active ? 'var(--dp-accent-soft)' : 'var(--dp-bg-surface)',
+                  color: active ? 'var(--dp-text-primary)' : 'var(--dp-text-secondary)'
+                }}
+              >
+                {t.label}
+              </button>
+            )
+          })}
+        </div>
+
+        <div className="flex items-center gap-2">
+          {filter === 'completed' && snapshot.todos.some((t) => t.completed) && (
             <button
-              key={t.id}
               type="button"
-              onClick={() => setFilter(t.id)}
-              className="cursor-pointer rounded-full border px-3.5 py-1.5 text-xs font-medium transition"
+              onClick={() => void handleClearCompleted()}
+              className="inline-flex cursor-pointer items-center gap-1 rounded-xl border px-3 py-1.5 text-xs font-medium transition hover:brightness-110"
               style={{
-                borderColor: active ? palette.primary : 'var(--dp-border)',
-                background: active ? 'var(--dp-accent-soft)' : 'var(--dp-bg-surface)',
-                color: active ? 'var(--dp-text-primary)' : 'var(--dp-text-secondary)'
+                borderColor: confirmClearCompleted ? 'rgba(244,63,94,0.5)' : 'var(--dp-border-strong)',
+                background: confirmClearCompleted ? 'rgba(244,63,94,0.14)' : 'var(--dp-bg-surface)',
+                color: confirmClearCompleted ? '#FB7185' : 'var(--dp-text-secondary)'
               }}
             >
-              {t.label}
+              <Trash2 className="h-3.5 w-3.5" />
+              {confirmClearCompleted ? '再次点击确认清理' : '清理已完成'}
             </button>
-          )
-        })}
+          )}
+
+          <div
+            className="flex items-center gap-2 rounded-xl border px-3 py-1.5"
+            style={{ borderColor: 'var(--dp-border-strong)', background: 'var(--dp-bg-surface)' }}
+          >
+            <Search className="h-3.5 w-3.5 opacity-60" style={{ color: 'var(--dp-text-muted)' }} />
+            <input
+              value={search}
+              onChange={(e) => setSearch(e.target.value)}
+              placeholder="搜索任务或标签..."
+              className="w-36 bg-transparent text-xs outline-none"
+              style={{ color: 'var(--dp-text-primary)' }}
+            />
+            {search && (
+              <button
+                type="button"
+                onClick={() => setSearch('')}
+                className="flex h-4 w-4 cursor-pointer items-center justify-center rounded-full hover:bg-[var(--dp-hover-bg)]"
+                style={{ color: 'var(--dp-text-muted)' }}
+                title="清除搜索"
+              >
+                <X className="h-3 w-3" />
+              </button>
+            )}
+          </div>
+        </div>
       </div>
 
       {/* Todo List */}
@@ -849,12 +1071,19 @@ export const TodosView: React.FC<TodosViewProps> = ({ snapshot }) => {
                 <div className="flex items-start gap-3.5">
                   <button
                     type="button"
-                    onClick={() => void bridge.updateTodo({ id: todo.id, completed: !todo.completed })}
+                    onClick={() => void handleToggleComplete(todo)}
                     className="mt-0.5 flex h-5 w-5 shrink-0 cursor-pointer items-center justify-center rounded-full border-2 transition"
                     style={{
                       borderColor: todo.completed ? '#10B981' : pMeta.color,
                       background: todo.completed ? '#10B981' : 'transparent'
                     }}
+                    title={
+                      todo.completed
+                        ? '恢复为未完成'
+                        : todo.repeat !== 'none'
+                          ? '完成本次并推进到下一周期'
+                          : '标记已完成'
+                    }
                   >
                     {todo.completed && <Check className="h-3 w-3 text-white" />}
                   </button>
@@ -882,6 +1111,13 @@ export const TodosView: React.FC<TodosViewProps> = ({ snapshot }) => {
                         >
                           <Repeat className="h-2.5 w-2.5" />
                           {formatRepeatSummary(todo)}
+                        </span>
+                      )}
+
+                      {todo.paused && !todo.completed && (
+                        <span className="inline-flex items-center gap-1 rounded-full bg-amber-500/15 px-2 py-0.5 text-[10.5px] font-medium text-amber-400">
+                          <Pause className="h-2.5 w-2.5" />
+                          已暂停
                         </span>
                       )}
 
@@ -921,13 +1157,13 @@ export const TodosView: React.FC<TodosViewProps> = ({ snapshot }) => {
                       {todo.remindAt && (
                         <>
                           <span
-                            className="inline-flex items-center gap-1"
+                            className={`inline-flex items-center gap-1 ${todo.paused ? 'opacity-55' : ''}`}
                             style={{ color: 'var(--dp-text-secondary)' }}
                           >
                             <Calendar className="h-3 w-3 opacity-70" />
                             {formatScheduleTime(todo.remindAt)}
                           </span>
-                          {countdown && (
+                          {countdown && !todo.paused && (
                             <span
                               className="dp-tabular rounded-full px-2 py-0.5 font-medium"
                               style={{
@@ -942,6 +1178,25 @@ export const TodosView: React.FC<TodosViewProps> = ({ snapshot }) => {
                           )}
                         </>
                       )}
+
+                      {(todo.tags ?? []).map((tag) => {
+                        const isTagActive = search.trim().toLowerCase() === tag.toLowerCase()
+                        return (
+                          <button
+                            key={tag}
+                            type="button"
+                            onClick={() => setSearch(isTagActive ? '' : tag)}
+                            className="cursor-pointer rounded-md px-1.5 py-0.5 text-[10.5px] transition hover:brightness-115"
+                            style={{
+                              background: isTagActive ? 'var(--dp-accent-soft)' : 'var(--dp-bg-input)',
+                              color: isTagActive ? palette.secondary : 'var(--dp-text-muted)'
+                            }}
+                            title={isTagActive ? '取消标签筛选' : `按 #${tag} 筛选`}
+                          >
+                            #{tag}
+                          </button>
+                        )
+                      })}
 
                       {(hasScript || todoRuns.length > 0) && (
                         <button
@@ -1051,11 +1306,29 @@ export const TodosView: React.FC<TodosViewProps> = ({ snapshot }) => {
                         </button>
                       ))}
 
+                    {todo.repeat !== 'none' && !todo.completed && (
+                      <button
+                        type="button"
+                        onClick={() =>
+                          void bridge.updateTodo({ id: todo.id, paused: !todo.paused })
+                        }
+                        className="flex h-8 w-8 cursor-pointer items-center justify-center rounded-xl transition hover:bg-[var(--dp-hover-bg)]"
+                        style={{ color: todo.paused ? '#FBBF24' : 'var(--dp-text-secondary)' }}
+                        title={todo.paused ? '恢复周期调度' : '暂停周期调度'}
+                      >
+                        {todo.paused ? (
+                          <Play className="h-3.5 w-3.5" />
+                        ) : (
+                          <Pause className="h-3.5 w-3.5" />
+                        )}
+                      </button>
+                    )}
+
                     {!todo.completed && (
                       <button
                         type="button"
                         onClick={() => void triggerTodoNow(todo)}
-                        className="flex h-8 w-8 cursor-pointer items-center justify-center rounded-xl transition hover:bg-white/10"
+                        className="flex h-8 w-8 cursor-pointer items-center justify-center rounded-xl transition hover:bg-[var(--dp-hover-bg)]"
                         style={{ color: palette.secondary }}
                         title={
                           hasScript
@@ -1070,7 +1343,7 @@ export const TodosView: React.FC<TodosViewProps> = ({ snapshot }) => {
                     <button
                       type="button"
                       onClick={() => (isEditingThis ? setEditing(null) : openEditor(todo))}
-                      className="flex h-8 w-8 cursor-pointer items-center justify-center rounded-xl transition hover:bg-white/10"
+                      className="flex h-8 w-8 cursor-pointer items-center justify-center rounded-xl transition hover:bg-[var(--dp-hover-bg)]"
                       style={{
                         color: isEditingThis ? palette.primary : 'var(--dp-text-secondary)'
                       }}
@@ -1081,12 +1354,24 @@ export const TodosView: React.FC<TodosViewProps> = ({ snapshot }) => {
 
                     <button
                       type="button"
-                      onClick={() => void bridge.deleteTodo(todo.id)}
-                      className="flex h-8 w-8 cursor-pointer items-center justify-center rounded-xl transition hover:bg-rose-500/15 hover:text-rose-400"
-                      style={{ color: 'var(--dp-text-muted)' }}
-                      title="删除任务"
+                      onClick={() => void handleDeleteTodo(todo)}
+                      className={`flex h-8 cursor-pointer items-center justify-center rounded-xl transition ${
+                        confirmDeleteId === todo.id
+                          ? 'bg-rose-500/20 px-2 text-[11px] font-semibold text-rose-400'
+                          : 'w-8 hover:bg-rose-500/15 hover:text-rose-400'
+                      }`}
+                      style={
+                        confirmDeleteId === todo.id
+                          ? undefined
+                          : { color: 'var(--dp-text-muted)' }
+                      }
+                      title={
+                        confirmDeleteId === todo.id
+                          ? '再次点击确认删除此含脚本的任务'
+                          : '删除任务'
+                      }
                     >
-                      <Trash2 className="h-3.5 w-3.5" />
+                      {confirmDeleteId === todo.id ? '确认删除' : <Trash2 className="h-3.5 w-3.5" />}
                     </button>
                   </div>
                 </div>
@@ -1104,7 +1389,7 @@ export const TodosView: React.FC<TodosViewProps> = ({ snapshot }) => {
                       <button
                         type="button"
                         onClick={() => setEditing(null)}
-                        className="cursor-pointer rounded-lg p-1 hover:bg-white/10"
+                        className="cursor-pointer rounded-lg p-1 hover:bg-[var(--dp-hover-bg)]"
                         style={{ color: 'var(--dp-text-muted)' }}
                       >
                         <X className="h-3.5 w-3.5" />
@@ -1112,7 +1397,7 @@ export const TodosView: React.FC<TodosViewProps> = ({ snapshot }) => {
                     </div>
 
                     <div className="grid grid-cols-1 gap-3 md:grid-cols-12">
-                      <div className="md:col-span-6">
+                      <div className="md:col-span-5">
                         <label className="mb-1 block text-[11px]" style={{ color: 'var(--dp-text-muted)' }}>
                           任务标题
                         </label>
@@ -1129,7 +1414,7 @@ export const TodosView: React.FC<TodosViewProps> = ({ snapshot }) => {
                         />
                       </div>
 
-                      <div className="md:col-span-6">
+                      <div className="md:col-span-4">
                         <label className="mb-1 block text-[11px]" style={{ color: 'var(--dp-text-muted)' }}>
                           备注说明
                         </label>
@@ -1138,6 +1423,24 @@ export const TodosView: React.FC<TodosViewProps> = ({ snapshot }) => {
                           value={editing.notes}
                           onChange={(e) => setEditing({ ...editing, notes: e.target.value })}
                           placeholder="可选说明或 https:// 链接"
+                          className="w-full rounded-xl border px-3 py-1.5 text-xs outline-none"
+                          style={{
+                            borderColor: 'var(--dp-border-strong)',
+                            background: 'var(--dp-bg-input)',
+                            color: 'var(--dp-text-primary)'
+                          }}
+                        />
+                      </div>
+
+                      <div className="md:col-span-3">
+                        <label className="mb-1 block text-[11px]" style={{ color: 'var(--dp-text-muted)' }}>
+                          标签（逗号或空格分隔）
+                        </label>
+                        <input
+                          type="text"
+                          value={editing.tagsInput}
+                          onChange={(e) => setEditing({ ...editing, tagsInput: e.target.value })}
+                          placeholder="#工作 #巡检"
                           className="w-full rounded-xl border px-3 py-1.5 text-xs outline-none"
                           style={{
                             borderColor: 'var(--dp-border-strong)',
