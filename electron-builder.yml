@@ -6,11 +6,15 @@ directories:
 files:
   - 'out/**/*'
   - 'cli/**/*'
-  - 'mcp/**/*'
   - 'package.json'
+  - '!node_modules/**'
 asarUnpack:
+  - 'out/mcp/**/*'
   - 'cli/**/*'
-  - 'mcp/**/*'
+electronLanguages:
+  - en
+  - zh_CN
+  - zh_TW
 win:
   icon: build/icon.ico
   target:
