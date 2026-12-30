@@ -1,3 +1,4 @@
+import { powerMonitor } from 'electron'
 import type {
   NotificationAction,
   NotificationItem,
@@ -60,15 +61,32 @@ export class DeskPulseScheduler {
   private readonly store: DeskPulseStore
   private readonly pythonRunner: PythonScriptRunner
   private readonly getGatewayBaseUrl: () => string
+  private readonly onDndExpired?: () => void
+  private readonly handleSystemResume = (): void => {
+    // After long sleep/hibernation, fast-forward stale (>15 min overdue) repeating pure reminders
+    // so waking the laptop at night doesn't fire a burst of outdated reminders.
+    const nowMs = Date.now()
+    const STALE_MISFIRE_MS = 15 * 60_000
+    for (const todo of this.store.getTodos()) {
+      if (todo.completed || todo.paused || todo.repeat === 'none' || todo.script?.enabled) continue
+      if (!todo.remindAt || todo.remindedAt) continue
+      const remindMs = new Date(todo.remindAt).getTime()
+      if (!Number.isNaN(remindMs) && nowMs - remindMs > STALE_MISFIRE_MS) {
+        this.store.advanceScheduledTodo(todo.id)
+      }
+    }
+  }
 
   constructor(
     store: DeskPulseStore,
     pythonRunner: PythonScriptRunner,
-    getGatewayBaseUrl: () => string
+    getGatewayBaseUrl: () => string,
+    onDndExpired?: () => void
   ) {
     this.store = store
     this.pythonRunner = pythonRunner
     this.getGatewayBaseUrl = getGatewayBaseUrl
+    this.onDndExpired = onDndExpired
 
     this.store.on('notification:resolved', (item: NotificationItem) => {
       if (item.todoId && item.response?.actionId === 'rerun_script') {
@@ -82,12 +100,18 @@ export class DeskPulseScheduler {
 
   start(): void {
     if (this.timer) return
+    try {
+      powerMonitor.on('resume', this.handleSystemResume)
+    } catch {}
     this.timer = setInterval(() => this.tick(), 1000)
     this.tick()
   }
 
   stop(): void {
     if (!this.timer) return
+    try {
+      powerMonitor.removeListener('resume', this.handleSystemResume)
+    } catch {}
     clearInterval(this.timer)
     this.timer = null
   }
@@ -301,10 +325,11 @@ export class DeskPulseScheduler {
 
       const scriptRun = wait ? await settledPromise : started.run
       return {
-        ok: true,
+        ok: wait ? scriptRun.status === 'success' : true,
         todoId: todo.id,
         notificationId: notif.id,
-        scriptRun
+        scriptRun,
+        error: wait ? scriptRun.error : undefined
       }
     }
 
@@ -362,9 +387,15 @@ export class DeskPulseScheduler {
   private tick(): void {
     const nowMs = Date.now()
 
-    // 1. Expire timed-out async pending notifications
-    for (const notif of this.store.getPendingNotifications()) {
-      if (notif.waitMode === 'async' && notif.expiresAt) {
+    // 0. Auto-expire timed DND & wake snoozed notifications
+    if (this.store.expireDndIfNeeded(nowMs)) {
+      this.onDndExpired?.()
+    }
+    this.store.wakeSnoozedNotifications(nowMs)
+
+    // 1. Expire timed-out pending notifications (both async and orphaned sync notifications)
+    for (const notif of this.store.getPendingNotifications(nowMs)) {
+      if (notif.expiresAt) {
         const expMs = new Date(notif.expiresAt).getTime()
         if (!Number.isNaN(expMs) && expMs <= nowMs) {
           this.store.resolveNotification(notif.id, 'timeout', {
@@ -377,7 +408,7 @@ export class DeskPulseScheduler {
 
     // 2. Trigger due Todo reminders & scheduled Python script tasks
     for (const todo of this.store.getTodos()) {
-      if (todo.completed || !todo.remindAt || todo.remindedAt) continue
+      if (todo.completed || todo.paused || !todo.remindAt || todo.remindedAt) continue
       const remindMs = new Date(todo.remindAt).getTime()
       if (Number.isNaN(remindMs) || remindMs > nowMs) continue
 

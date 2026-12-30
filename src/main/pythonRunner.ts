@@ -3,6 +3,7 @@ import crypto from 'crypto'
 import fs from 'fs'
 import os from 'os'
 import path from 'path'
+import { StringDecoder } from 'string_decoder'
 import type {
   PythonEnvInfo,
   ScriptRunRecord,
@@ -12,9 +13,50 @@ import type {
 } from '@shared/types'
 import type { DeskPulseStore } from './store'
 
-const MAX_CAPTURE_BYTES = 64 * 1024
+const MAX_HEAD_CHARS = 3600
+const MAX_TAIL_CHARS = 8400
 const MAX_PERSIST_CHARS = 12_000
 const DEFAULT_TIMEOUT_SECONDS = 60
+
+class HeadTailTextCapture {
+  private readonly decoder = new StringDecoder('utf8')
+  private head = ''
+  private tail = ''
+  private totalChars = 0
+  private truncated = false
+
+  append(chunk: Buffer): void {
+    const text = this.decoder.write(chunk)
+    if (!text) return
+    this.pushText(text)
+  }
+
+  finish(): string {
+    const rem = this.decoder.end()
+    if (rem) this.pushText(rem)
+    if (!this.truncated) {
+      return this.head.trimEnd()
+    }
+    return `${this.head}\n\n... [输出共 ${this.totalChars} 字符，已省略中间部分] ...\n\n${this.tail}`.trimEnd()
+  }
+
+  private pushText(text: string): void {
+    this.totalChars += text.length
+    if (!this.truncated) {
+      this.head += text
+      if (this.head.length > MAX_PERSIST_CHARS) {
+        this.truncated = true
+        this.tail = this.head.slice(-MAX_TAIL_CHARS)
+        this.head = this.head.slice(0, MAX_HEAD_CHARS)
+      }
+      return
+    }
+    this.tail += text
+    if (this.tail.length > MAX_TAIL_CHARS * 2) {
+      this.tail = this.tail.slice(-MAX_TAIL_CHARS)
+    }
+  }
+}
 
 interface ResolvedPython {
   executable: string
@@ -32,6 +74,7 @@ interface ActiveRunEntry {
   timedOut: boolean
   timeoutTimer?: NodeJS.Timeout
   forceKillTimer?: NodeJS.Timeout
+  exitCloseTimer?: NodeJS.Timeout
 }
 
 export interface StartedScriptRun {
@@ -134,13 +177,6 @@ function buildAugmentedPath(basePath?: string): string {
   return merged.join(sep)
 }
 
-function truncateOutput(raw: string): string {
-  if (raw.length <= MAX_PERSIST_CHARS) return raw
-  const headLen = 3600
-  const tailLen = MAX_PERSIST_CHARS - headLen - 64
-  return `${raw.slice(0, headLen)}\n\n... [输出共 ${raw.length} 字符，已省略中间部分] ...\n\n${raw.slice(-tailLen)}`
-}
-
 function probeExecutable(
   executable: string,
   prefixArgs: string[],
@@ -180,12 +216,25 @@ function killProcessTree(child: ChildProcess, force: boolean): void {
   if (!child.pid) return
   try {
     if (process.platform === 'win32') {
-      spawn('taskkill', ['/pid', String(child.pid), '/T', '/F'], {
+      const killer = spawn('taskkill', ['/pid', String(child.pid), '/T', '/F'], {
         windowsHide: true,
         stdio: 'ignore'
       })
+      killer.on('error', () => {
+        try {
+          child.kill(force ? 'SIGKILL' : 'SIGTERM')
+        } catch {
+          // ignore
+        }
+      })
     } else {
-      child.kill(force ? 'SIGKILL' : 'SIGTERM')
+      const sig: NodeJS.Signals = force ? 'SIGKILL' : 'SIGTERM'
+      // Kill entire process group (created via detached: true) so child subprocesses cannot leak or hold stdio open
+      try {
+        process.kill(-child.pid, sig)
+      } catch {
+        child.kill(sig)
+      }
     }
   } catch {
     // Process may have already exited
@@ -341,6 +390,10 @@ export class PythonScriptRunner {
       clearTimeout(entry.timeoutTimer)
       entry.timeoutTimer = undefined
     }
+    if (entry.forceKillTimer) {
+      clearTimeout(entry.forceKillTimer)
+      entry.forceKillTimer = undefined
+    }
     if (entry.child) {
       const child = entry.child
       killProcessTree(child, false)
@@ -351,10 +404,25 @@ export class PythonScriptRunner {
     return true
   }
 
-  stopAll(): void {
-    for (const runId of Array.from(this.activeRuns.keys())) {
-      this.cancelRun(runId)
+  cancelTodoRuns(todoId: string): void {
+    for (const entry of Array.from(this.activeRuns.values())) {
+      if (entry.todoId === todoId) {
+        this.cancelRun(entry.runId)
+      }
     }
+  }
+
+  stopAll(): void {
+    for (const entry of Array.from(this.activeRuns.values())) {
+      entry.cancelled = true
+      if (entry.timeoutTimer) clearTimeout(entry.timeoutTimer)
+      if (entry.forceKillTimer) clearTimeout(entry.forceKillTimer)
+      if (entry.exitCloseTimer) clearTimeout(entry.exitCloseTimer)
+      if (entry.child) {
+        killProcessTree(entry.child, true)
+      }
+    }
+    this.activeRuns.clear()
   }
 
   startTodoScript(
@@ -476,6 +544,7 @@ export class PythonScriptRunner {
     const finishWith = (patch: Partial<ScriptRunRecord>): ScriptRunRecord => {
       if (entry.timeoutTimer) clearTimeout(entry.timeoutTimer)
       if (entry.forceKillTimer) clearTimeout(entry.forceKillTimer)
+      if (entry.exitCloseTimer) clearTimeout(entry.exitCloseTimer)
       this.activeRuns.delete(initialRecord.id)
       const updated = this.store.updateScriptRun(initialRecord.id, {
         ...patch,
@@ -512,7 +581,7 @@ export class PythonScriptRunner {
       if (script.mode === 'inline') {
         fs.mkdirSync(this.tmpScriptsDir, { recursive: true })
         tempFilePath = path.join(this.tmpScriptsDir, `run-${initialRecord.id}.py`)
-        fs.writeFileSync(tempFilePath, script.inlineCode || '', 'utf-8')
+        fs.writeFileSync(tempFilePath, script.inlineCode || '', { encoding: 'utf-8', mode: 0o600 })
         targetScriptPath = tempFilePath
       } else {
         targetScriptPath = path.resolve(expandHome(script.scriptPath!.trim()))
@@ -579,16 +648,15 @@ export class PythonScriptRunner {
           cwd,
           env: this.getBaseEnv(taskEnv),
           shell: false,
+          detached: process.platform !== 'win32',
           windowsHide: true,
           stdio: ['ignore', 'pipe', 'pipe']
         })
 
         entry.child = child
 
-        const stdoutChunks: Buffer[] = []
-        const stderrChunks: Buffer[] = []
-        let stdoutBytes = 0
-        let stderrBytes = 0
+        const stdoutCapture = new HeadTailTextCapture()
+        const stderrCapture = new HeadTailTextCapture()
         let settled = false
 
         const settle = (
@@ -600,8 +668,8 @@ export class PythonScriptRunner {
           if (settled) return
           settled = true
 
-          const stdout = truncateOutput(Buffer.concat(stdoutChunks).toString('utf-8').trimEnd())
-          const stderr = truncateOutput(Buffer.concat(stderrChunks).toString('utf-8').trimEnd())
+          const stdout = stdoutCapture.finish()
+          const stderr = stderrCapture.finish()
 
           resolve(
             finishWith({
@@ -615,33 +683,7 @@ export class PythonScriptRunner {
           )
         }
 
-        entry.timeoutTimer = setTimeout(() => {
-          entry.timedOut = true
-          killProcessTree(child, false)
-          entry.forceKillTimer = setTimeout(() => {
-            killProcessTree(child, true)
-          }, 2500)
-        }, timeoutSeconds * 1000)
-
-        child.stdout?.on('data', (chunk: Buffer) => {
-          if (stdoutBytes >= MAX_CAPTURE_BYTES) return
-          const remain = MAX_CAPTURE_BYTES - stdoutBytes
-          stdoutChunks.push(chunk.length > remain ? chunk.subarray(0, remain) : chunk)
-          stdoutBytes += Math.min(chunk.length, remain)
-        })
-
-        child.stderr?.on('data', (chunk: Buffer) => {
-          if (stderrBytes >= MAX_CAPTURE_BYTES) return
-          const remain = MAX_CAPTURE_BYTES - stderrBytes
-          stderrChunks.push(chunk.length > remain ? chunk.subarray(0, remain) : chunk)
-          stderrBytes += Math.min(chunk.length, remain)
-        })
-
-        child.on('error', (err) => {
-          settle('failed', null, null, `启动 Python 进程失败：${err.message}`)
-        })
-
-        child.on('close', (code, signal) => {
+        const settleFromExit = (code: number | null, signal: string | null): void => {
           if (entry.cancelled) {
             settle('cancelled', code, signal, '已手动停止脚本运行')
             return
@@ -660,6 +702,43 @@ export class PythonScriptRunner {
             signal,
             signal ? `脚本被信号中断 (${signal})` : `脚本退出码异常 (exit ${code ?? 'unknown'})`
           )
+        }
+
+        entry.timeoutTimer = setTimeout(() => {
+          entry.timedOut = true
+          if (entry.forceKillTimer) clearTimeout(entry.forceKillTimer)
+          killProcessTree(child, false)
+          entry.forceKillTimer = setTimeout(() => {
+            killProcessTree(child, true)
+          }, 2500)
+        }, timeoutSeconds * 1000)
+
+        child.stdout?.on('data', (chunk: Buffer) => {
+          stdoutCapture.append(chunk)
+        })
+
+        child.stderr?.on('data', (chunk: Buffer) => {
+          stderrCapture.append(chunk)
+        })
+
+        child.on('error', (err) => {
+          settle('failed', null, null, `启动 Python 进程失败：${err.message}`)
+        })
+
+        // Guard against orphan subprocesses inheriting stdio and preventing `close` from firing
+        child.on('exit', (code, signal) => {
+          if (settled) return
+          entry.exitCloseTimer = setTimeout(() => {
+            if (!settled) {
+              child.stdout?.destroy()
+              child.stderr?.destroy()
+              settleFromExit(code, signal)
+            }
+          }, 3000)
+        })
+
+        child.on('close', (code, signal) => {
+          settleFromExit(code, signal)
         })
       })
     } catch (err) {

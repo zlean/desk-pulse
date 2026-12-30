@@ -12,19 +12,29 @@ import type { DeskPulseStore } from './store'
 import { detectLanUrls, type GatewayServer } from './gateway'
 
 const WATCHDOG_TIMEOUT_MS = 50_000
+const CONNECT_TIMEOUT_MS = 20_000
+const MAX_SSE_BUFFER_CHARS = 1024 * 1024
+const MAX_REDIRECTS = 3
 const NET_POLL_INTERVAL_MS = 10_000
 const MIN_BACKOFF_MS = 1_500
 const MAX_BACKOFF_MS = 12_000
 
 interface ChannelRuntime {
   config: RemoteChannelConfig
+  metaSig: string
   status: RemoteChannelStatus
   activeReq: http.ClientRequest | null
   reconnectTimer: NodeJS.Timeout | null
   watchdogTimer: NodeJS.Timeout | null
   backoffMs: number
-  lastEventId: number
+  lastEventId: string
   seenKeys: Set<string>
+}
+
+function toNumericEventId(raw?: string): number {
+  if (!raw) return -1
+  const n = Number(raw)
+  return Number.isFinite(n) && n >= 0 ? n : -1
 }
 
 function parseStreamUrl(raw: string): { url?: URL; error?: string } {
@@ -82,7 +92,7 @@ export class RemoteChannelManager {
         enabled: ch.enabled,
         state: ch.enabled ? 'connecting' : 'disabled',
         streamUrl: ch.streamUrl,
-        lastEventId: -1
+        lastEventId: toNumericEventId(this.store.getChannelCursor(ch.id))
       }
     })
   }
@@ -91,7 +101,6 @@ export class RemoteChannelManager {
     this.stopped = false
     this.lastLanSignature = detectLanUrls(this.store.getSettings().gatewayPort).join(',')
     this.attachPowerListeners()
-    this.startNetworkWatcher()
     this.syncFromSettings()
   }
 
@@ -106,40 +115,49 @@ export class RemoteChannelManager {
   }
 
   syncFromSettings(): void {
-    const channels = this.store.getSettings().remoteChannels ?? []
+    const settings = this.store.getSettings()
+    const channels = settings.remoteChannels ?? []
     const activeIds = new Set(channels.map((c) => c.id))
+    const metaSig = `${settings.deviceId || ''}:${settings.gatewayPort || 47890}`
 
     // Remove deleted channels
     for (const [id, rt] of this.runtimes.entries()) {
       if (!activeIds.has(id)) {
         this.teardownRuntime(rt)
         this.runtimes.delete(id)
+        this.store.deleteChannelCursor(id)
       }
     }
 
     for (const ch of channels) {
       const prev = this.runtimes.get(ch.id)
-      const prevSig = prev ? JSON.stringify(prev.config) : ''
-      const nextSig = JSON.stringify(ch)
+      const prevSig = prev ? `${JSON.stringify(prev.config)}|${prev.metaSig}` : ''
+      const nextSig = `${JSON.stringify(ch)}|${metaSig}`
 
       if (prev && prevSig === nextSig) {
         continue
       }
 
+      const persistedCursor = this.store.getChannelCursor(ch.id) ?? ''
       const preservedLastEventId =
-        prev && prev.config.streamUrl === ch.streamUrl ? prev.lastEventId : -1
+        prev && prev.config.streamUrl === ch.streamUrl
+          ? prev.lastEventId
+          : prev
+            ? ''
+            : persistedCursor
       const preservedSeen = prev ? prev.seenKeys : new Set<string>()
       if (prev) this.teardownRuntime(prev)
 
       const rt: ChannelRuntime = {
         config: ch,
+        metaSig,
         status: {
           id: ch.id,
           name: ch.name,
           enabled: ch.enabled,
           state: ch.enabled ? 'connecting' : 'disabled',
           streamUrl: ch.streamUrl,
-          lastEventId: preservedLastEventId
+          lastEventId: toNumericEventId(preservedLastEventId)
         },
         activeReq: null,
         reconnectTimer: null,
@@ -153,6 +171,14 @@ export class RemoteChannelManager {
       if (ch.enabled && !this.stopped) {
         this.connectRuntime(rt)
       }
+    }
+
+    // Only poll network interfaces when at least one remote channel is enabled
+    const hasEnabled = channels.some((c) => c.enabled)
+    if (hasEnabled && !this.stopped) {
+      this.startNetworkWatcher()
+    } else {
+      this.stopNetworkWatcher()
     }
 
     this.onStatusChange()
@@ -229,12 +255,12 @@ export class RemoteChannelManager {
     }
   }
 
-  private resetWatchdog(rt: ChannelRuntime): void {
+  private resetWatchdog(rt: ChannelRuntime, timeoutMs = WATCHDOG_TIMEOUT_MS, msg = '心跳超时，自动重连中...'): void {
     this.clearWatchdog(rt)
     rt.watchdogTimer = setTimeout(() => {
       this.teardownSocketOnly(rt)
-      this.scheduleReconnect(rt, '心跳超时，自动重连中...')
-    }, WATCHDOG_TIMEOUT_MS)
+      this.scheduleReconnect(rt, msg)
+    }, timeoutMs)
   }
 
   private teardownSocketOnly(rt: ChannelRuntime): void {
@@ -277,11 +303,11 @@ export class RemoteChannelManager {
     }, wait)
   }
 
-  private connectRuntime(rt: ChannelRuntime): void {
+  private connectRuntime(rt: ChannelRuntime, redirectUrl?: string, redirectCount = 0): void {
     if (this.stopped || !rt.config.enabled) return
     this.teardownSocketOnly(rt)
 
-    const parsed = parseStreamUrl(rt.config.streamUrl)
+    const parsed = parseStreamUrl(redirectUrl ?? rt.config.streamUrl)
     if (!parsed.url) {
       rt.status = {
         ...rt.status,
@@ -294,26 +320,28 @@ export class RemoteChannelManager {
 
     const settings = this.store.getSettings()
     const url = new URL(parsed.url.toString())
-    if (!url.searchParams.has('clientId') && settings.deviceId) {
-      url.searchParams.set('clientId', settings.deviceId)
-    }
-    if (!url.searchParams.has('subscriber') && rt.config.subscriber?.trim()) {
-      url.searchParams.set('subscriber', rt.config.subscriber.trim())
-    }
-    if (!url.searchParams.has('topics') && rt.config.topics.length > 0) {
-      url.searchParams.set('topics', rt.config.topics.join(','))
-    }
-    if (!url.searchParams.has('port')) {
-      url.searchParams.set('port', String(settings.gatewayPort || 47890))
-    }
-    if (!url.searchParams.has('hostName')) {
-      url.searchParams.set('hostName', os.hostname())
-    }
-    if (!url.searchParams.has('version')) {
-      url.searchParams.set('version', APP_VERSION)
-    }
-    if (rt.lastEventId >= 0) {
-      url.searchParams.set('since', String(rt.lastEventId))
+    if (!redirectUrl) {
+      if (!url.searchParams.has('clientId') && settings.deviceId) {
+        url.searchParams.set('clientId', settings.deviceId)
+      }
+      if (!url.searchParams.has('subscriber') && rt.config.subscriber?.trim()) {
+        url.searchParams.set('subscriber', rt.config.subscriber.trim())
+      }
+      if (!url.searchParams.has('topics') && rt.config.topics.length > 0) {
+        url.searchParams.set('topics', rt.config.topics.join(','))
+      }
+      if (!url.searchParams.has('port')) {
+        url.searchParams.set('port', String(settings.gatewayPort || 47890))
+      }
+      if (!url.searchParams.has('hostName')) {
+        url.searchParams.set('hostName', os.hostname())
+      }
+      if (!url.searchParams.has('version')) {
+        url.searchParams.set('version', APP_VERSION)
+      }
+      if (rt.lastEventId) {
+        url.searchParams.set('since', rt.lastEventId)
+      }
     }
 
     rt.status = {
@@ -332,9 +360,12 @@ export class RemoteChannelManager {
     if (rt.config.authToken?.trim() && !headers.Authorization && !headers.authorization) {
       headers.Authorization = `Bearer ${rt.config.authToken.trim()}`
     }
-    if (rt.lastEventId >= 0) {
-      headers['Last-Event-ID'] = String(rt.lastEventId)
+    if (rt.lastEventId) {
+      headers['Last-Event-ID'] = rt.lastEventId
     }
+
+    // Arm connect watchdog BEFORE headers arrive so stalled TCP/TLS handshakes cannot hang forever
+    this.resetWatchdog(rt, CONNECT_TIMEOUT_MS, '连接超时，自动重连中...')
 
     const mod = url.protocol === 'https:' ? https : http
     const req = mod.get(url, { headers }, (res) => {
@@ -342,10 +373,35 @@ export class RemoteChannelManager {
         res.resume()
         return
       }
-      if (res.statusCode !== 200) {
+      const statusCode = res.statusCode ?? 0
+      if (
+        (statusCode === 301 || statusCode === 302 || statusCode === 307 || statusCode === 308) &&
+        res.headers.location &&
+        redirectCount < MAX_REDIRECTS
+      ) {
+        const nextUrl = new URL(res.headers.location, url).toString()
         res.resume()
         this.teardownSocketOnly(rt)
-        this.scheduleReconnect(rt, `远端返回状态码 HTTP ${res.statusCode}`)
+        this.connectRuntime(rt, nextUrl, redirectCount + 1)
+        return
+      }
+
+      if (statusCode === 401 || statusCode === 403 || statusCode === 404) {
+        res.resume()
+        this.teardownSocketOnly(rt)
+        rt.status = {
+          ...rt.status,
+          state: 'error',
+          lastError: `鉴权或地址异常（HTTP ${statusCode}），请检查订阅 URL 与 Token 后手动重连`
+        }
+        this.onStatusChange()
+        return
+      }
+
+      if (statusCode !== 200) {
+        res.resume()
+        this.teardownSocketOnly(rt)
+        this.scheduleReconnect(rt, `远端返回状态码 HTTP ${statusCode}`)
         return
       }
 
@@ -369,6 +425,13 @@ export class RemoteChannelManager {
         if (rt.activeReq !== req) return
         this.resetWatchdog(rt)
         buffer += chunk
+        if (buffer.length > MAX_SSE_BUFFER_CHARS) {
+          buffer = ''
+          currentEvent = 'message'
+          currentId = ''
+          dataLines = []
+          return
+        }
         let idx: number
         while ((idx = buffer.indexOf('\n')) >= 0) {
           const line = buffer.slice(0, idx).replace(/\r$/, '')
@@ -385,7 +448,8 @@ export class RemoteChannelManager {
           } else if (line.startsWith('id:')) {
             currentId = line.slice(3).trim()
           } else if (line.startsWith('data:')) {
-            dataLines.push(line.slice(5).trim())
+            // WHATWG SSE spec: strip at most one leading space after "data:"
+            dataLines.push(line.startsWith('data: ') ? line.slice(6) : line.slice(5))
           }
         }
       })
@@ -425,15 +489,22 @@ export class RemoteChannelManager {
     }
 
     if (eventName === 'connected') {
-      const latestId = Number(parsed.latestEventId ?? -1)
-      if (rt.lastEventId < 0 && Number.isFinite(latestId) && latestId >= 0) {
-        rt.lastEventId = latestId
+      const rawLatest = parsed.latestEventId
+      const latestCursor =
+        typeof rawLatest === 'string'
+          ? rawLatest.trim()
+          : typeof rawLatest === 'number' && Number.isFinite(rawLatest) && rawLatest >= 0
+            ? String(rawLatest)
+            : ''
+      if (!rt.lastEventId && latestCursor) {
+        rt.lastEventId = latestCursor
+        this.store.setChannelCursor(rt.config.id, latestCursor)
       }
       rt.status = {
         ...rt.status,
         state: 'connected',
         observedIp: typeof parsed.observedIp === 'string' ? parsed.observedIp : rt.status.observedIp,
-        lastEventId: rt.lastEventId,
+        lastEventId: toNumericEventId(rt.lastEventId),
         lastConnectedAt: new Date().toISOString(),
         lastError: undefined
       }
@@ -442,10 +513,24 @@ export class RemoteChannelManager {
     }
 
     if (eventName === 'notify' || eventName === 'deskpulse_notify' || eventName === 'message') {
-      const eventId = Number(parsed.eventId ?? (sseId || -1))
-      if (Number.isFinite(eventId) && eventId > rt.lastEventId) {
-        rt.lastEventId = eventId
-        rt.status.lastEventId = rt.lastEventId
+      const rawEventId =
+        parsed.eventId !== undefined && parsed.eventId !== null
+          ? String(parsed.eventId).trim()
+          : sseId.trim()
+      if (rawEventId) {
+        const curNum = toNumericEventId(rt.lastEventId)
+        const nextNum = toNumericEventId(rawEventId)
+        if (nextNum >= 0 && curNum >= 0) {
+          if (nextNum > curNum) {
+            rt.lastEventId = rawEventId
+            rt.status.lastEventId = nextNum
+            this.store.setChannelCursor(rt.config.id, rawEventId)
+          }
+        } else {
+          rt.lastEventId = rawEventId
+          rt.status.lastEventId = nextNum
+          this.store.setChannelCursor(rt.config.id, rawEventId)
+        }
       }
 
       // Accept BOTH standard wrapped { eventId, notification } AND direct CreateNotificationInput JSON!
@@ -461,7 +546,7 @@ export class RemoteChannelManager {
 
       const meta = (candidate.metadata ?? {}) as Record<string, unknown>
       const dedupeKey = String(
-        meta.dedupeKey || (Number.isFinite(eventId) && eventId >= 0 ? `${rt.config.id}:${eventId}` : '')
+        meta.dedupeKey || (rawEventId ? `${rt.config.id}:${rawEventId}` : '')
       )
       if (dedupeKey) {
         if (rt.seenKeys.has(dedupeKey)) return

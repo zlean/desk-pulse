@@ -35,6 +35,7 @@ export interface CallbackConfig {
   url: string
   method?: 'POST' | 'PUT' | 'PATCH'
   headers?: Record<string, string>
+  secret?: string
   metadata?: Record<string, unknown>
 }
 
@@ -78,6 +79,7 @@ export interface NotificationItem {
   status: 'pending' | 'responded' | 'dismissed' | 'timeout' | 'cancelled'
   createdAt: string
   expiresAt?: string
+  snoozeUntil?: string
   response?: NotificationResponsePayload
   callbackDelivery: CallbackDelivery
 }
@@ -174,6 +176,7 @@ export interface TodoItem {
   repeat: TodoRepeat
   repeatIntervalMinutes?: number
   cronExpression?: string
+  paused?: boolean
   completed: boolean
   completedAt?: string
   remindedAt?: string
@@ -193,6 +196,7 @@ export interface CreateTodoInput {
   repeat?: TodoRepeat
   repeatIntervalMinutes?: number
   cronExpression?: string
+  paused?: boolean
   script?: TodoScriptConfig
   tags?: string[]
 }
@@ -207,6 +211,7 @@ export interface UpdateTodoInput {
   repeat?: TodoRepeat
   repeatIntervalMinutes?: number | null
   cronExpression?: string | null
+  paused?: boolean
   completed?: boolean
   script?: TodoScriptConfig | null
   tags?: string[]
@@ -360,6 +365,22 @@ export interface RemoteChannelStatus {
   lastError?: string
 }
 
+export interface DndConfig {
+  enabled: boolean
+  until?: string
+  allowUrgent?: boolean
+}
+
+export interface AppUpdateInfo {
+  currentVersion: string
+  latestVersion?: string
+  hasUpdate: boolean
+  releaseUrl?: string
+  releaseNotes?: string
+  publishedAt?: string
+  error?: string
+}
+
 export interface AppSettings {
   displayMode: DisplayMode
   petPreset: PetPresetId
@@ -375,6 +396,7 @@ export interface AppSettings {
   soundVolume: number
   launchAtLogin: boolean
   powerSaveFps: boolean
+  dnd?: DndConfig
   gatewayHost: '0.0.0.0' | '127.0.0.1'
   gatewayPort: number
   gatewayToken: string
@@ -414,6 +436,7 @@ export interface AppStateSnapshot {
   bubblePlacement: 'above' | 'below' | 'left' | 'right'
   shortcutError?: string
   mcpServerPath: string
+  cliPath?: string
   platform: string
   dataDir: string
   version: string

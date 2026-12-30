@@ -39,6 +39,7 @@ interface PersistedData {
   scriptRuns: ScriptRunRecord[]
   customModels: CustomModelEntry[]
   customBlueprints: CustomPetBlueprint[]
+  channelCursors?: Record<string, string>
   seeded?: boolean
 }
 
@@ -126,6 +127,7 @@ export function computeNextRepeatDate(
 export class DeskPulseStore extends EventEmitter {
   private readonly dataDir: string
   private readonly statePath: string
+  private readonly backupPath: string
   private readonly modelsDir: string
   private data: PersistedData
   private callbackEchoes: CallbackEchoRecord[] = []
@@ -134,6 +136,7 @@ export class DeskPulseStore extends EventEmitter {
     super()
     this.dataDir = dataDir
     this.statePath = path.join(dataDir, 'deskpulse-state.json')
+    this.backupPath = path.join(dataDir, 'deskpulse-state.bak.json')
     this.modelsDir = path.join(dataDir, 'models')
     fs.mkdirSync(this.dataDir, { recursive: true })
     fs.mkdirSync(this.modelsDir, { recursive: true })
@@ -144,72 +147,127 @@ export class DeskPulseStore extends EventEmitter {
     return this.dataDir
   }
 
+  private hydratePersistedData(parsed: Partial<PersistedData>): PersistedData {
+    const rawSettings = (parsed.settings ?? {}) as Partial<AppSettings> & { hub?: unknown }
+    const { hub: _legacyHub, ...cleanRest } = rawSettings
+    const deviceId =
+      typeof cleanRest.deviceId === 'string' && cleanRest.deviceId.trim()
+        ? cleanRest.deviceId.trim()
+        : `dp-${crypto.randomUUID().slice(0, 12)}`
+    const remoteChannels = Array.isArray(cleanRest.remoteChannels)
+      ? cleanRest.remoteChannels
+          .filter((c) => c && typeof c.streamUrl === 'string')
+          .map((c) => ({
+            id: c.id?.trim() || `ch-${crypto.randomUUID().slice(0, 8)}`,
+            name: c.name?.trim() || '远端推送源',
+            enabled: c.enabled !== false,
+            streamUrl: c.streamUrl.trim(),
+            subscriber: c.subscriber?.trim() || '',
+            topics: Array.isArray(c.topics)
+              ? c.topics.map((t) => String(t).trim()).filter(Boolean)
+              : [],
+            authToken: c.authToken?.trim() || '',
+            headers:
+              c.headers && typeof c.headers === 'object' && !Array.isArray(c.headers)
+                ? Object.fromEntries(
+                    Object.entries(c.headers)
+                      .filter(([k, v]) => k.trim() && typeof v === 'string')
+                      .map(([k, v]) => [k.trim(), v.trim()])
+                  )
+                : undefined
+          }))
+      : []
+    const channelCursors =
+      parsed.channelCursors &&
+      typeof parsed.channelCursors === 'object' &&
+      !Array.isArray(parsed.channelCursors)
+        ? Object.fromEntries(
+            Object.entries(parsed.channelCursors)
+              .filter(([k, v]) => k.trim() && (typeof v === 'string' || typeof v === 'number'))
+              .map(([k, v]) => [k, String(v)])
+          )
+        : {}
+
+    return {
+      settings: {
+        ...DEFAULT_SETTINGS,
+        ...cleanRest,
+        ai: {
+          ...DEFAULT_AI_CONFIG,
+          ...(cleanRest.ai ?? {})
+        },
+        dnd: {
+          enabled: Boolean(cleanRest.dnd?.enabled),
+          until: typeof cleanRest.dnd?.until === 'string' ? cleanRest.dnd.until : undefined,
+          allowUrgent: cleanRest.dnd?.allowUrgent !== false
+        },
+        deviceId,
+        remoteChannels
+      },
+      notifications: Array.isArray(parsed.notifications) ? parsed.notifications : [],
+      todos: Array.isArray(parsed.todos) ? parsed.todos : [],
+      notes: Array.isArray(parsed.notes) ? parsed.notes : [],
+      scriptRuns: Array.isArray(parsed.scriptRuns)
+        ? parsed.scriptRuns.slice(0, MAX_SCRIPT_RUNS).map((r) =>
+            r.status === 'running'
+              ? {
+                  ...r,
+                  status: 'cancelled' as const,
+                  finishedAt: r.finishedAt || new Date().toISOString(),
+                  error: r.error || '应用已重启，上次脚本运行中断'
+                }
+              : r
+          )
+        : [],
+      customModels: Array.isArray(parsed.customModels) ? parsed.customModels : [],
+      customBlueprints: Array.isArray(parsed.customBlueprints) ? parsed.customBlueprints : [],
+      channelCursors,
+      seeded: parsed.seeded ?? true
+    }
+  }
+
   private load(): PersistedData {
-    try {
-      if (fs.existsSync(this.statePath)) {
+    if (fs.existsSync(this.statePath)) {
+      try {
         const parsed = JSON.parse(fs.readFileSync(this.statePath, 'utf-8')) as Partial<PersistedData>
-        const rawSettings = (parsed.settings ?? {}) as Partial<AppSettings> & { hub?: unknown }
-        const { hub: _legacyHub, ...cleanRest } = rawSettings
-        const deviceId =
-          typeof cleanRest.deviceId === 'string' && cleanRest.deviceId.trim()
-            ? cleanRest.deviceId.trim()
-            : `dp-${crypto.randomUUID().slice(0, 12)}`
-        const remoteChannels = Array.isArray(cleanRest.remoteChannels)
-          ? cleanRest.remoteChannels
-              .filter((c) => c && typeof c.streamUrl === 'string')
-              .map((c) => ({
-                id: c.id?.trim() || `ch-${crypto.randomUUID().slice(0, 8)}`,
-                name: c.name?.trim() || '远端推送源',
-                enabled: c.enabled !== false,
-                streamUrl: c.streamUrl.trim(),
-                subscriber: c.subscriber?.trim() || '',
-                topics: Array.isArray(c.topics)
-                  ? c.topics.map((t) => String(t).trim()).filter(Boolean)
-                  : [],
-                authToken: c.authToken?.trim() || '',
-                headers:
-                  c.headers && typeof c.headers === 'object' && !Array.isArray(c.headers)
-                    ? Object.fromEntries(
-                        Object.entries(c.headers)
-                          .filter(([k, v]) => k.trim() && typeof v === 'string')
-                          .map(([k, v]) => [k.trim(), v.trim()])
-                      )
-                    : undefined
-              }))
-          : []
-        return {
-          settings: {
-            ...DEFAULT_SETTINGS,
-            ...cleanRest,
-            ai: {
-              ...DEFAULT_AI_CONFIG,
-              ...(cleanRest.ai ?? {})
-            },
-            deviceId,
-            remoteChannels
-          },
-          notifications: Array.isArray(parsed.notifications) ? parsed.notifications : [],
-          todos: Array.isArray(parsed.todos) ? parsed.todos : [],
-          notes: Array.isArray(parsed.notes) ? parsed.notes : [],
-          scriptRuns: Array.isArray(parsed.scriptRuns)
-            ? parsed.scriptRuns.slice(0, MAX_SCRIPT_RUNS).map((r) =>
-                r.status === 'running'
-                  ? {
-                      ...r,
-                      status: 'cancelled' as const,
-                      finishedAt: r.finishedAt || new Date().toISOString(),
-                      error: r.error || '应用已重启，上次脚本运行中断'
-                    }
-                  : r
-              )
-            : [],
-          customModels: Array.isArray(parsed.customModels) ? parsed.customModels : [],
-          customBlueprints: Array.isArray(parsed.customBlueprints) ? parsed.customBlueprints : [],
-          seeded: parsed.seeded ?? true
+        return this.hydratePersistedData(parsed)
+      } catch (error) {
+        console.error('[DeskPulseStore] State file corrupted, quarantining before recovery:', error)
+        try {
+          const corruptPath = path.join(
+            this.dataDir,
+            `deskpulse-state.corrupt.${Date.now()}.json`
+          )
+          fs.copyFileSync(this.statePath, corruptPath)
+        } catch (quarantineErr) {
+          console.error('[DeskPulseStore] Failed to quarantine corrupt state file:', quarantineErr)
+        }
+        // Attempt automatic recovery from rotating backup
+        if (fs.existsSync(this.backupPath)) {
+          try {
+            const backupParsed = JSON.parse(
+              fs.readFileSync(this.backupPath, 'utf-8')
+            ) as Partial<PersistedData>
+            const recovered = this.hydratePersistedData(backupParsed)
+            this.saveData(recovered)
+            console.warn('[DeskPulseStore] Recovered user state from backup file.')
+            return recovered
+          } catch (backupErr) {
+            console.error('[DeskPulseStore] Backup state also unreadable:', backupErr)
+          }
         }
       }
-    } catch (error) {
-      console.error('[DeskPulseStore] Failed to load state, using defaults:', error)
+    } else if (fs.existsSync(this.backupPath)) {
+      try {
+        const backupParsed = JSON.parse(
+          fs.readFileSync(this.backupPath, 'utf-8')
+        ) as Partial<PersistedData>
+        const recovered = this.hydratePersistedData(backupParsed)
+        this.saveData(recovered)
+        return recovered
+      } catch {
+        // fall through to fresh defaults
+      }
     }
 
     const now = new Date()
@@ -285,11 +343,38 @@ export class DeskPulseStore extends EventEmitter {
 
   private saveData(payload: PersistedData): void {
     try {
+      const serialized = JSON.stringify(payload, null, 2)
       const tmpPath = `${this.statePath}.tmp`
-      fs.writeFileSync(tmpPath, JSON.stringify(payload, null, 2), 'utf-8')
+      fs.writeFileSync(tmpPath, serialized, 'utf-8')
+      // Keep a rotating backup of the last known-good state before atomic swap
+      if (fs.existsSync(this.statePath)) {
+        try {
+          fs.copyFileSync(this.statePath, this.backupPath)
+        } catch {
+          // non-fatal backup failure
+        }
+      }
       fs.renameSync(tmpPath, this.statePath)
     } catch (error) {
       console.error('[DeskPulseStore] Failed to persist state:', error)
+    }
+  }
+
+  getChannelCursor(channelId: string): string | undefined {
+    return this.data.channelCursors?.[channelId]
+  }
+
+  setChannelCursor(channelId: string, cursor: string): void {
+    if (!this.data.channelCursors) this.data.channelCursors = {}
+    if (this.data.channelCursors[channelId] === cursor) return
+    this.data.channelCursors[channelId] = cursor
+    this.saveData(this.data)
+  }
+
+  deleteChannelCursor(channelId: string): void {
+    if (this.data.channelCursors && channelId in this.data.channelCursors) {
+      delete this.data.channelCursors[channelId]
+      this.saveData(this.data)
     }
   }
 
@@ -300,8 +385,107 @@ export class DeskPulseStore extends EventEmitter {
   getSettings(): AppSettings {
     return {
       ...this.data.settings,
-      ai: { ...DEFAULT_AI_CONFIG, ...(this.data.settings.ai ?? {}) }
+      ai: { ...DEFAULT_AI_CONFIG, ...(this.data.settings.ai ?? {}) },
+      dnd: {
+        enabled: Boolean(this.data.settings.dnd?.enabled),
+        until: this.data.settings.dnd?.until,
+        allowUrgent: this.data.settings.dnd?.allowUrgent !== false
+      }
     }
+  }
+
+  isDndActive(urgency?: NotificationItem['urgency'], nowMs = Date.now()): boolean {
+    const dnd = this.data.settings.dnd
+    if (!dnd?.enabled) return false
+    if (dnd.until) {
+      const untilMs = new Date(dnd.until).getTime()
+      if (!Number.isNaN(untilMs) && untilMs <= nowMs) {
+        return false
+      }
+    }
+    if (urgency === 'urgent' && dnd.allowUrgent !== false) {
+      return false
+    }
+    return true
+  }
+
+  expireDndIfNeeded(nowMs = Date.now()): boolean {
+    const dnd = this.data.settings.dnd
+    if (!dnd?.enabled || !dnd.until) return false
+    const untilMs = new Date(dnd.until).getTime()
+    if (!Number.isNaN(untilMs) && untilMs <= nowMs) {
+      this.data.settings = {
+        ...this.data.settings,
+        dnd: { ...dnd, enabled: false, until: undefined }
+      }
+      this.save()
+      return true
+    }
+    return false
+  }
+
+  exportBackupPayload(): Record<string, unknown> {
+    return {
+      format: 'deskpulse-backup-v1',
+      exportedAt: new Date().toISOString(),
+      todos: this.data.todos,
+      notes: this.data.notes,
+      customBlueprints: this.data.customBlueprints,
+      settings: {
+        ...this.getSettings(),
+        ai: { ...this.getSettings().ai, llmApiKey: '' },
+        gatewayToken: ''
+      }
+    }
+  }
+
+  importBackupPayload(raw: unknown): { todos: number; notes: number; blueprints: number } {
+    if (!raw || typeof raw !== 'object') {
+      throw new Error('备份文件格式无效')
+    }
+    const obj = raw as Record<string, unknown>
+    let todosAdded = 0
+    let notesAdded = 0
+    let blueprintsAdded = 0
+
+    if (Array.isArray(obj.todos)) {
+      const existingIds = new Set(this.data.todos.map((t) => t.id))
+      for (const item of obj.todos) {
+        if (item && typeof item === 'object' && typeof (item as TodoItem).title === 'string') {
+          const t = item as TodoItem
+          const id = t.id && !existingIds.has(t.id) ? t.id : crypto.randomUUID()
+          existingIds.add(id)
+          this.data.todos.push({ ...t, id })
+          todosAdded++
+        }
+      }
+    }
+    if (Array.isArray(obj.notes)) {
+      const existingIds = new Set(this.data.notes.map((n) => n.id))
+      for (const item of obj.notes) {
+        if (item && typeof item === 'object' && typeof (item as NoteItem).content === 'string') {
+          const n = item as NoteItem
+          const id = n.id && !existingIds.has(n.id) ? n.id : crypto.randomUUID()
+          existingIds.add(id)
+          this.data.notes.push({ ...n, id })
+          notesAdded++
+        }
+      }
+    }
+    if (Array.isArray(obj.customBlueprints)) {
+      const existingIds = new Set(this.data.customBlueprints.map((b) => b.id))
+      for (const item of obj.customBlueprints) {
+        if (item && typeof item === 'object' && typeof (item as CustomPetBlueprint).name === 'string') {
+          const b = item as CustomPetBlueprint
+          const id = b.id && !existingIds.has(b.id) ? b.id : crypto.randomUUID()
+          existingIds.add(id)
+          this.data.customBlueprints.push({ ...b, id })
+          blueprintsAdded++
+        }
+      }
+    }
+    this.save()
+    return { todos: todosAdded, notes: notesAdded, blueprints: blueprintsAdded }
   }
 
   updateSettings(patch: Partial<AppSettings>): AppSettings {
@@ -333,10 +517,21 @@ export class DeskPulseStore extends EventEmitter {
               : undefined
         }))
       : (this.data.settings.remoteChannels ?? [])
+    const nextDnd = patch.dnd
+      ? {
+          enabled: Boolean(patch.dnd.enabled),
+          until: patch.dnd.until,
+          allowUrgent:
+            patch.dnd.allowUrgent !== undefined
+              ? Boolean(patch.dnd.allowUrgent)
+              : this.data.settings.dnd?.allowUrgent !== false
+        }
+      : this.data.settings.dnd
     this.data.settings = {
       ...this.data.settings,
       ...patch,
       ai: nextAi,
+      dnd: nextDnd,
       deviceId: nextDeviceId,
       remoteChannels: nextChannels
     }
@@ -369,8 +564,35 @@ export class DeskPulseStore extends EventEmitter {
     return this.data.notifications.find((n) => n.id === id)
   }
 
-  getPendingNotifications(): NotificationItem[] {
-    return this.data.notifications.filter((n) => n.status === 'pending')
+  getPendingNotifications(nowMs = Date.now()): NotificationItem[] {
+    return this.data.notifications.filter((n) => {
+      if (n.status !== 'pending') return false
+      if (n.snoozeUntil) {
+        const untilMs = new Date(n.snoozeUntil).getTime()
+        if (!Number.isNaN(untilMs) && untilMs > nowMs) return false
+      }
+      return true
+    })
+  }
+
+  wakeSnoozedNotifications(nowMs = Date.now()): NotificationItem[] {
+    const woken: NotificationItem[] = []
+    for (const item of this.data.notifications) {
+      if (item.status === 'pending' && item.snoozeUntil) {
+        const untilMs = new Date(item.snoozeUntil).getTime()
+        if (Number.isNaN(untilMs) || untilMs <= nowMs) {
+          item.snoozeUntil = undefined
+          woken.push(item)
+        }
+      }
+    }
+    if (woken.length > 0) {
+      this.save()
+      for (const item of woken) {
+        this.emit('notification:created', item)
+      }
+    }
+    return woken
   }
 
   createNotification(input: CreateNotificationInput): NotificationItem {
@@ -393,6 +615,11 @@ export class DeskPulseStore extends EventEmitter {
           .slice(0, 5)
       : undefined
 
+    const validCallbackUrl =
+      input.callback?.url && /^https?:\/\//i.test(input.callback.url.trim())
+        ? input.callback.url.trim()
+        : undefined
+
     const item: NotificationItem = {
       id: crypto.randomUUID(),
       source: (input.source?.trim() || 'External App').slice(0, 60),
@@ -401,12 +628,13 @@ export class DeskPulseStore extends EventEmitter {
       links: links && links.length > 0 ? links : undefined,
       urgency: input.urgency ?? 'normal',
       interaction: inferInteraction(input.interaction),
-      callback: input.callback?.url
+      callback: validCallbackUrl
         ? {
-            url: input.callback.url.trim(),
-            method: input.callback.method ?? 'POST',
-            headers: input.callback.headers,
-            metadata: input.callback.metadata
+            url: validCallbackUrl,
+            method: input.callback?.method ?? 'POST',
+            headers: input.callback?.headers,
+            secret: input.callback?.secret?.trim() || undefined,
+            metadata: input.callback?.metadata
           }
         : undefined,
       metadata: input.metadata ?? input.callback?.metadata,
@@ -417,7 +645,7 @@ export class DeskPulseStore extends EventEmitter {
       createdAt: now.toISOString(),
       expiresAt,
       callbackDelivery: {
-        status: input.callback?.url ? 'pending' : 'none',
+        status: validCallbackUrl ? 'pending' : 'none',
         attempts: 0
       }
     }
@@ -453,6 +681,20 @@ export class DeskPulseStore extends EventEmitter {
   }
 
   respondNotification(input: RespondNotificationInput): NotificationItem | undefined {
+    const existing = this.data.notifications.find((n) => n.id === input.id)
+    if (!existing || existing.status !== 'pending') return existing
+
+    // Universal snooze for non-Todo notifications: hide until snoozeUntil, then re-pop automatically!
+    if (!existing.todoId && (input.outcome === 'snoozed' || input.actionId?.startsWith('snooze_'))) {
+      const minutes =
+        input.snoozeMinutes ??
+        (input.actionId ? Number.parseInt(input.actionId.replace('snooze_', ''), 10) : 10)
+      const safeMinutes = Number.isFinite(minutes) && minutes > 0 ? Math.min(minutes, 1440) : 10
+      existing.snoozeUntil = new Date(Date.now() + safeMinutes * 60_000).toISOString()
+      this.save()
+      return existing
+    }
+
     const response: NotificationResponsePayload = {
       outcome: input.outcome,
       actionId: input.actionId,
@@ -576,6 +818,7 @@ export class DeskPulseStore extends EventEmitter {
       repeat,
       repeatIntervalMinutes,
       cronExpression,
+      paused: Boolean(input.paused),
       completed: false,
       script: normalizeScriptConfig(input.script),
       tags: Array.isArray(input.tags) ? input.tags.filter(Boolean).slice(0, 6) : [],
@@ -606,6 +849,7 @@ export class DeskPulseStore extends EventEmitter {
       todo.remindedAt = undefined
     }
     if (input.priority !== undefined) todo.priority = input.priority
+    if (input.paused !== undefined) todo.paused = Boolean(input.paused)
     if (input.repeat !== undefined) todo.repeat = input.repeat
     if (input.repeatIntervalMinutes !== undefined) {
       todo.repeatIntervalMinutes =
@@ -626,11 +870,8 @@ export class DeskPulseStore extends EventEmitter {
     if (todo.repeat !== 'cron') {
       todo.cronExpression = undefined
     }
-    // Auto-compute next trigger time when switching to cron/interval/hourly without explicit remindAt
-    if (
-      !todo.remindAt &&
-      (todo.repeat === 'cron' || todo.repeat === 'interval' || todo.repeat === 'hourly')
-    ) {
+    // Auto-compute next trigger time when switching to any repeating mode without explicit remindAt
+    if (!todo.remindAt && todo.repeat !== 'none') {
       const computed = computeInitialScheduleDate({
         repeat: todo.repeat,
         repeatIntervalMinutes: todo.repeatIntervalMinutes,
@@ -792,6 +1033,13 @@ export class DeskPulseStore extends EventEmitter {
     const before = this.data.todos.length
     this.data.todos = this.data.todos.filter((t) => t.id !== id)
     if (this.data.todos.length !== before) {
+      const nowIso = new Date().toISOString()
+      for (const notif of this.data.notifications) {
+        if (notif.status === 'pending' && notif.todoId === id && !notif.scriptRunId) {
+          notif.status = 'dismissed'
+          notif.response = { outcome: 'dismissed', respondedAt: nowIso }
+        }
+      }
       this.save()
       return true
     }

@@ -1,6 +1,6 @@
-import { BrowserWindow, screen, shell } from 'electron'
+import { BrowserWindow, powerMonitor, screen, shell } from 'electron'
 import path from 'path'
-import type { DashboardTab, OverlayPosition, OverlayQuadrant } from '@shared/types'
+import type { DashboardTab, NotificationItem, OverlayPosition, OverlayQuadrant } from '@shared/types'
 import { IPC_CHANNELS, OVERLAY_LAYOUT_VERSION } from '@shared/constants'
 import {
   BUBBLE_DEFAULT_HEIGHT,
@@ -18,6 +18,39 @@ import {
 import type { DeskPulseStore } from './store'
 import { createAppWindowIcon } from './tray'
 
+function openSafeExternalUrl(rawUrl: string): void {
+  try {
+    const parsed = new URL(rawUrl)
+    if (parsed.protocol === 'http:' || parsed.protocol === 'https:' || parsed.protocol === 'mailto:') {
+      void shell.openExternal(parsed.toString())
+    }
+  } catch {
+    // ignore malformed URL
+  }
+}
+
+function attachSafeNavigationGuards(win: BrowserWindow): void {
+  win.webContents.setWindowOpenHandler(({ url }) => {
+    openSafeExternalUrl(url)
+    return { action: 'deny' }
+  })
+  win.webContents.on('will-navigate', (event, targetUrl) => {
+    const currentUrl = win.webContents.getURL()
+    const allowedOrigin = process.env.ELECTRON_RENDERER_URL
+      ? new URL(process.env.ELECTRON_RENDERER_URL).origin
+      : null
+    try {
+      const next = new URL(targetUrl)
+      if (next.protocol === 'file:' && currentUrl.startsWith('file:')) return
+      if (allowedOrigin && next.origin === allowedOrigin) return
+    } catch {
+      // block invalid target
+    }
+    event.preventDefault()
+    openSafeExternalUrl(targetUrl)
+  })
+}
+
 export class WindowManager {
   private petWin: BrowserWindow | null = null
   private bubbleWin: BrowserWindow | null = null
@@ -26,6 +59,8 @@ export class WindowManager {
 
   private ghostHideTimer: NodeJS.Timeout | null = null
   private gazeTimer: NodeJS.Timeout | null = null
+  private gazePausedByPower = false
+  private lastCursorScreen = { x: Number.NaN, y: Number.NaN, movedAt: 0 }
   private lastGaze = { x: Number.NaN, y: Number.NaN }
   private isQuitting = false
   private bubbleCollapsed = false
@@ -44,6 +79,14 @@ export class WindowManager {
   private readonly store: DeskPulseStore
   private readonly onLayoutChange: () => void
   private readonly onDisplayMetricsChanged: () => void
+  private readonly onPowerPause = (): void => {
+    this.gazePausedByPower = true
+    this.stopGazeTracking()
+  }
+  private readonly onPowerResume = (): void => {
+    this.gazePausedByPower = false
+    this.syncGazeTracking()
+  }
 
   constructor(store: DeskPulseStore, onLayoutChange: () => void) {
     this.store = store
@@ -57,49 +100,81 @@ export class WindowManager {
   attachScreenListeners(): void {
     screen.on('display-metrics-changed', this.onDisplayMetricsChanged)
     screen.on('display-removed', this.onDisplayMetricsChanged)
+    try {
+      powerMonitor.on('suspend', this.onPowerPause)
+      powerMonitor.on('lock-screen', this.onPowerPause)
+      powerMonitor.on('resume', this.onPowerResume)
+      powerMonitor.on('unlock-screen', this.onPowerResume)
+    } catch {}
   }
 
   detachScreenListeners(): void {
     screen.removeListener('display-metrics-changed', this.onDisplayMetricsChanged)
     screen.removeListener('display-removed', this.onDisplayMetricsChanged)
+    try {
+      powerMonitor.removeListener('suspend', this.onPowerPause)
+      powerMonitor.removeListener('lock-screen', this.onPowerPause)
+      powerMonitor.removeListener('resume', this.onPowerResume)
+      powerMonitor.removeListener('unlock-screen', this.onPowerResume)
+    } catch {}
     this.stopGazeTracking()
   }
 
-  private startGazeTracking(): void {
-    if (this.gazeTimer || this.isQuitting) return
-    this.gazeTimer = setInterval(() => {
-      if (!this.petWin || this.petWin.isDestroyed() || !this.petWin.isVisible()) {
-        this.stopGazeTracking()
-        return
-      }
-      if (this.store.getSettings().displayMode === 'widget') {
+  private scheduleNextGazeTick(): void {
+    if (this.gazeTimer || this.isQuitting || this.gazePausedByPower) return
+    const settings = this.store.getSettings()
+    const activeMs = settings.powerSaveFps ? 65 : 40
+    const idleMs = 200
+    const isIdle = Date.now() - this.lastCursorScreen.movedAt > 1500
+    const delay = isIdle ? idleMs : activeMs
+
+    this.gazeTimer = setTimeout(() => {
+      this.gazeTimer = null
+      if (
+        this.isQuitting ||
+        this.gazePausedByPower ||
+        !this.petWin ||
+        this.petWin.isDestroyed() ||
+        !this.petWin.isVisible() ||
+        this.store.getSettings().displayMode === 'widget'
+      ) {
         this.stopGazeTracking()
         return
       }
       try {
         const cursor = screen.getCursorScreenPoint()
-        const b = this.petWin.getBounds()
-        const cx = b.x + b.width / 2
-        const cy = b.y + b.height * 0.44
-        const nx = Math.round(Math.tanh((cursor.x - cx) / 360) * 1000) / 1000
-        const ny = Math.round(Math.tanh((cursor.y - cy) / 260) * 1000) / 1000
-        if (
-          Number.isNaN(this.lastGaze.x) ||
-          Math.abs(nx - this.lastGaze.x) >= 0.004 ||
-          Math.abs(ny - this.lastGaze.y) >= 0.004
-        ) {
-          this.lastGaze = { x: nx, y: ny }
-          if (!this.petWin.webContents.isDestroyed()) {
-            this.petWin.webContents.send(IPC_CHANNELS.PET_CURSOR_GAZE, { x: nx, y: ny })
+        if (cursor.x !== this.lastCursorScreen.x || cursor.y !== this.lastCursorScreen.y) {
+          this.lastCursorScreen = { x: cursor.x, y: cursor.y, movedAt: Date.now() }
+          const b = this.petWin.getBounds()
+          const cx = b.x + b.width / 2
+          const cy = b.y + b.height * 0.44
+          const nx = Math.round(Math.tanh((cursor.x - cx) / 360) * 1000) / 1000
+          const ny = Math.round(Math.tanh((cursor.y - cy) / 260) * 1000) / 1000
+          if (
+            Number.isNaN(this.lastGaze.x) ||
+            Math.abs(nx - this.lastGaze.x) >= 0.004 ||
+            Math.abs(ny - this.lastGaze.y) >= 0.004
+          ) {
+            this.lastGaze = { x: nx, y: ny }
+            if (!this.petWin.webContents.isDestroyed()) {
+              this.petWin.webContents.send(IPC_CHANNELS.PET_CURSOR_GAZE, { x: nx, y: ny })
+            }
           }
         }
       } catch {}
-    }, 40)
+      this.scheduleNextGazeTick()
+    }, delay)
+  }
+
+  private startGazeTracking(): void {
+    if (this.gazeTimer || this.isQuitting || this.gazePausedByPower) return
+    this.lastCursorScreen.movedAt = Date.now()
+    this.scheduleNextGazeTick()
   }
 
   private stopGazeTracking(): void {
     if (this.gazeTimer) {
-      clearInterval(this.gazeTimer)
+      clearTimeout(this.gazeTimer)
       this.gazeTimer = null
     }
     this.lastGaze = { x: Number.NaN, y: Number.NaN }
@@ -108,6 +183,7 @@ export class WindowManager {
   private syncGazeTracking(): void {
     const shouldTrack = Boolean(
       !this.isQuitting &&
+        !this.gazePausedByPower &&
         this.petWin &&
         !this.petWin.isDestroyed() &&
         this.petWin.isVisible() &&
@@ -246,7 +322,10 @@ export class WindowManager {
     })
 
     this.applyOverlayLevel(win, settings.alwaysOnTop)
-    win.setIgnoreMouseEvents(true, { forward: true })
+    // Electron `{ forward: true }` is unsupported on Linux and would make overlay permanently unclickable
+    if (process.platform !== 'linux') {
+      win.setIgnoreMouseEvents(true, { forward: true })
+    }
 
     if (process.platform === 'darwin') {
       win.setVisibleOnAllWorkspaces(true, { visibleOnFullScreen: true })
@@ -254,10 +333,7 @@ export class WindowManager {
       win.setVisibleOnAllWorkspaces(true)
     }
 
-    win.webContents.setWindowOpenHandler(({ url }) => {
-      void shell.openExternal(url)
-      return { action: 'deny' }
-    })
+    attachSafeNavigationGuards(win)
 
     win.once('ready-to-show', () => {
       this.syncOverlayVisibility()
@@ -323,7 +399,10 @@ export class WindowManager {
     })
 
     this.applyOverlayLevel(win, settings.alwaysOnTop)
-    win.setIgnoreMouseEvents(true, { forward: true })
+    // Electron `{ forward: true }` is unsupported on Linux and would make overlay permanently unclickable
+    if (process.platform !== 'linux') {
+      win.setIgnoreMouseEvents(true, { forward: true })
+    }
 
     if (process.platform === 'darwin') {
       win.setVisibleOnAllWorkspaces(true, { visibleOnFullScreen: true })
@@ -331,10 +410,7 @@ export class WindowManager {
       win.setVisibleOnAllWorkspaces(true)
     }
 
-    win.webContents.setWindowOpenHandler(({ url }) => {
-      void shell.openExternal(url)
-      return { action: 'deny' }
-    })
+    attachSafeNavigationGuards(win)
 
     win.once('ready-to-show', () => {
       this.syncOverlayVisibility()
@@ -375,10 +451,23 @@ export class WindowManager {
     this.onLayoutChange()
   }
 
-  onNotificationCreated(): void {
+  onNotificationCreated(item?: NotificationItem): void {
+    // Respect Do Not Disturb mode unless urgent bypass is allowed
+    if (this.store.isDndActive(item?.urgency)) {
+      this.onLayoutChange()
+      return
+    }
     this.bubbleCollapsed = false
     this.syncOverlayVisibility()
     this.onLayoutChange()
+  }
+
+  onDndEnded(): void {
+    if (this.store.getPendingNotifications().length > 0) {
+      this.bubbleCollapsed = false
+      this.syncOverlayVisibility()
+      this.onLayoutChange()
+    }
   }
 
   private getPetBoundsSafe(): Rect {
@@ -472,7 +561,9 @@ export class WindowManager {
 
     // 2. Notification bubble window visibility
     if (this.bubbleWin && !this.bubbleWin.isDestroyed()) {
-      const shouldShowBubble = hasPending && !this.bubbleCollapsed
+      const pending = this.store.getPendingNotifications()
+      const hasVisiblePending = pending.some((n) => !this.store.isDndActive(n.urgency))
+      const shouldShowBubble = hasVisiblePending && !this.bubbleCollapsed
       if (shouldShowBubble) {
         this.repositionBubble(false)
         if (!this.bubbleWin.isVisible()) {
@@ -540,6 +631,7 @@ export class WindowManager {
   }
 
   setOverlayInteractive(interactive: boolean): void {
+    if (process.platform === 'linux') return
     if (!this.petWin || this.petWin.isDestroyed()) return
     if (interactive) {
       this.petWin.setIgnoreMouseEvents(false)
@@ -549,6 +641,7 @@ export class WindowManager {
   }
 
   setBubbleInteractive(interactive: boolean): void {
+    if (process.platform === 'linux') return
     if (!this.bubbleWin || this.bubbleWin.isDestroyed()) return
     if (interactive) {
       this.bubbleWin.setIgnoreMouseEvents(false)
@@ -653,10 +746,7 @@ export class WindowManager {
       }
     })
 
-    win.webContents.setWindowOpenHandler(({ url }) => {
-      void shell.openExternal(url)
-      return { action: 'deny' }
-    })
+    attachSafeNavigationGuards(win)
 
     win.once('ready-to-show', () => {
       win.show()
@@ -734,6 +824,7 @@ export class WindowManager {
     } else if (process.platform === 'linux') {
       win.setVisibleOnAllWorkspaces(true)
     }
+    attachSafeNavigationGuards(win)
 
     win.once('ready-to-show', () => {
       win.show()

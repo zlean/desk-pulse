@@ -470,9 +470,33 @@ export function computeNextScheduleDate(
     }
   }
 
+  // O(1) fast-forward when `baseDate` is far in the past (prevents >400-day loop cap trigger storms)
+  if (next.getTime() <= nowMs - 86_400_000) {
+    const nowDate = new Date(nowMs)
+    if (repeat === 'daily' || repeat === 'weekdays') {
+      next.setFullYear(nowDate.getFullYear(), nowDate.getMonth(), nowDate.getDate())
+      if (repeat === 'weekdays' && (next.getDay() === 0 || next.getDay() === 6)) {
+        advanceOnce()
+      } else if (next.getTime() <= nowMs) {
+        advanceOnce()
+      }
+      return next.toISOString()
+    }
+    if (repeat === 'weekly') {
+      const targetDow = next.getDay()
+      next.setFullYear(nowDate.getFullYear(), nowDate.getMonth(), nowDate.getDate())
+      const diff = (targetDow - next.getDay() + 7) % 7
+      next.setDate(next.getDate() + diff)
+      if (next.getTime() <= nowMs) {
+        next.setDate(next.getDate() + 7)
+      }
+      return next.toISOString()
+    }
+  }
+
   advanceOnce()
   let guard = 0
-  while (next.getTime() <= nowMs && guard < 400) {
+  while (next.getTime() <= nowMs && guard < 16) {
     advanceOnce()
     guard++
   }
@@ -493,6 +517,20 @@ export function computeInitialScheduleDate(
   }
   if (repeat === 'hourly') {
     return new Date(nowMs + 60 * 60_000).toISOString()
+  }
+  if (repeat === 'daily' || repeat === 'weekdays' || repeat === 'weekly') {
+    // Provide a sensible default next 09:00 trigger so repeating todos created without an explicit time still fire
+    const d = new Date(nowMs)
+    d.setHours(9, 0, 0, 0)
+    if (d.getTime() <= nowMs) {
+      d.setDate(d.getDate() + 1)
+    }
+    if (repeat === 'weekdays') {
+      while (d.getDay() === 0 || d.getDay() === 6) {
+        d.setDate(d.getDate() + 1)
+      }
+    }
+    return d.toISOString()
   }
   return undefined
 }

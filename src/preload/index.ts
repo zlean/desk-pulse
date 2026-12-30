@@ -5,6 +5,7 @@ import type {
   AiParseResult,
   AppSettings,
   AppStateSnapshot,
+  AppUpdateInfo,
   CreateNoteInput,
   CreateNotificationInput,
   CreateTodoInput,
@@ -81,6 +82,9 @@ export interface DeskPulseBridge {
   openExternal: (url: string) => Promise<boolean>
   triggerTestNotification: () => Promise<void>
   reconnectChannels: (channelId?: string) => Promise<AppStateSnapshot>
+  checkUpdates: () => Promise<AppUpdateInfo>
+  exportBackup: () => Promise<{ ok: boolean; filePath?: string; error?: string }>
+  importBackup: () => Promise<{ ok: boolean; error?: string; summary?: string }>
   setOverlayInteractive: (interactive: boolean) => void
   setBubbleInteractive: (interactive: boolean) => void
   resizeBubble: (width: number, height: number) => void
@@ -159,6 +163,9 @@ const api: DeskPulseBridge = {
   openExternal: (url) => ipcRenderer.invoke(IPC_CHANNELS.OPEN_EXTERNAL, url),
   triggerTestNotification: () => ipcRenderer.invoke(IPC_CHANNELS.TRIGGER_TEST_NOTIFICATION),
   reconnectChannels: (channelId) => ipcRenderer.invoke(IPC_CHANNELS.CHANNELS_RECONNECT, channelId),
+  checkUpdates: () => ipcRenderer.invoke(IPC_CHANNELS.CHECK_UPDATES),
+  exportBackup: () => ipcRenderer.invoke(IPC_CHANNELS.EXPORT_BACKUP),
+  importBackup: () => ipcRenderer.invoke(IPC_CHANNELS.IMPORT_BACKUP),
   setOverlayInteractive: (interactive) =>
     ipcRenderer.send(IPC_CHANNELS.OVERLAY_SET_INTERACTIVE, interactive),
   setBubbleInteractive: (interactive) =>

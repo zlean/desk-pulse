@@ -119,6 +119,7 @@ export interface TrayActions {
   triggerTestNotification: () => void
   toggleSound: () => void
   toggleAlwaysOnTop: () => void
+  setDndMinutes: (minutes: number | null) => void
   resetOverlayPosition: () => void
   quit: () => void
 }
@@ -228,6 +229,33 @@ export class DeskPulseTray {
         type: 'checkbox',
         checked: settings.alwaysOnTop,
         click: () => this.actions.toggleAlwaysOnTop()
+      },
+      {
+        label: this.store.isDndActive() ? '勿扰模式（已开启）' : '勿扰 / 专注模式',
+        submenu: [
+          {
+            label: '关闭勿扰',
+            type: 'radio',
+            checked: !this.store.isDndActive(),
+            click: () => this.actions.setDndMinutes(null)
+          },
+          {
+            label: '勿扰 30 分钟',
+            click: () => this.actions.setDndMinutes(30)
+          },
+          {
+            label: '勿扰 1 小时',
+            click: () => this.actions.setDndMinutes(60)
+          },
+          {
+            label: '勿扰 2 小时',
+            click: () => this.actions.setDndMinutes(120)
+          },
+          {
+            label: '持续勿扰（直到手动关闭）',
+            click: () => this.actions.setDndMinutes(0)
+          }
+        ]
       },
       {
         label: '提醒音效',

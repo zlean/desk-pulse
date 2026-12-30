@@ -7,11 +7,13 @@ import type {
   AiParsedItem,
   AppSettings,
   AppStateSnapshot,
+  AppUpdateInfo,
   CreateNoteInput,
   CreateNotificationInput,
   CreateTodoInput,
   CustomPetBlueprint,
   DashboardTab,
+  NotificationItem,
   RespondNotificationInput,
   TriggerTodoOptions,
   UpdateNoteInput,
@@ -45,7 +47,7 @@ if (process.platform === 'linux') {
 
 const gotLock = app.requestSingleInstanceLock()
 if (!gotLock) {
-  app.quit()
+  app.exit(0)
 }
 
 function applyLaunchAtLogin(enabled: boolean): void {
@@ -77,15 +79,121 @@ function applyLaunchAtLogin(enabled: boolean): void {
       }
       return
     }
-    app.setLoginItemSettings({ openAtLogin: enabled })
+    app.setLoginItemSettings({
+      openAtLogin: enabled,
+      openAsHidden: true,
+      args: enabled ? ['--background'] : []
+    })
   } catch (err) {
     console.warn('[DeskPulse] Failed to update launch-at-login:', err)
   }
 }
 
+const RUNTIME_META_DIR = path.join(os.homedir(), '.deskpulse')
+const RUNTIME_META_PATH = path.join(RUNTIME_META_DIR, 'runtime.json')
+
+function writeRuntimeDiscoveryFile(): void {
+  if (!store || !gateway) return
+  try {
+    const settings = store.getSettings()
+    const gw = gateway.getStatus()
+    fs.mkdirSync(RUNTIME_META_DIR, { recursive: true, mode: 0o700 })
+    const payload = {
+      url: gw.baseUrl,
+      host: gw.host,
+      port: gw.port,
+      authEnabled: settings.gatewayAuthEnabled,
+      token: settings.gatewayAuthEnabled ? settings.gatewayToken : '',
+      mcpHttpUrl: `${gw.baseUrl}/mcp`,
+      pid: process.pid,
+      version: APP_VERSION,
+      updatedAt: new Date().toISOString()
+    }
+    const tmp = `${RUNTIME_META_PATH}.tmp`
+    fs.writeFileSync(tmp, JSON.stringify(payload, null, 2), { encoding: 'utf8', mode: 0o600 })
+    fs.renameSync(tmp, RUNTIME_META_PATH)
+  } catch (err) {
+    console.warn('[DeskPulse] Failed to write runtime discovery file:', err)
+  }
+}
+
+function removeRuntimeDiscoveryFile(): void {
+  try {
+    if (fs.existsSync(RUNTIME_META_PATH)) fs.unlinkSync(RUNTIME_META_PATH)
+  } catch {
+    // ignore
+  }
+}
+
+function compareSemver(a: string, b: string): number {
+  const pa = a.replace(/^v/i, '').split('.').map((n) => Number.parseInt(n, 10) || 0)
+  const pb = b.replace(/^v/i, '').split('.').map((n) => Number.parseInt(n, 10) || 0)
+  for (let i = 0; i < Math.max(pa.length, pb.length); i++) {
+    const diff = (pa[i] ?? 0) - (pb[i] ?? 0)
+    if (diff !== 0) return diff
+  }
+  return 0
+}
+
+async function checkLatestGithubRelease(): Promise<AppUpdateInfo> {
+  const controller = new AbortController()
+  const timeout = setTimeout(() => controller.abort(), 8000)
+  try {
+    const res = await fetch('https://api.github.com/repos/zlean/desk-pulse/releases/latest', {
+      headers: {
+        Accept: 'application/vnd.github+json',
+        'User-Agent': `DeskPulse/${APP_VERSION}`
+      },
+      signal: controller.signal
+    })
+    if (!res.ok) {
+      return {
+        currentVersion: APP_VERSION,
+        hasUpdate: false,
+        error: `检查更新失败 (HTTP ${res.status})`
+      }
+    }
+    const json = (await res.json()) as {
+      tag_name?: string
+      html_url?: string
+      body?: string
+      published_at?: string
+    }
+    const latestVersion = (json.tag_name || '').replace(/^v/i, '').trim()
+    if (!latestVersion) {
+      return { currentVersion: APP_VERSION, hasUpdate: false, error: '未解析到最新版本号' }
+    }
+    return {
+      currentVersion: APP_VERSION,
+      latestVersion,
+      hasUpdate: compareSemver(latestVersion, APP_VERSION) > 0,
+      releaseUrl: json.html_url || 'https://github.com/zlean/desk-pulse/releases',
+      releaseNotes: (json.body || '').slice(0, 800),
+      publishedAt: json.published_at
+    }
+  } catch (err) {
+    return {
+      currentVersion: APP_VERSION,
+      hasUpdate: false,
+      error: `无法连接 GitHub：${err instanceof Error ? err.message : String(err)}`
+    }
+  } finally {
+    clearTimeout(timeout)
+  }
+}
+
 function resolveMcpServerPath(): string {
   const base = app.getAppPath().replace(/app\.asar$/i, 'app.asar.unpacked')
+  const bundled = path.join(base, 'out', 'mcp', 'server.mjs')
+  if (app.isPackaged || fs.existsSync(bundled)) {
+    return bundled.replace(/\\/g, '/')
+  }
   return path.join(base, 'mcp', 'server.mjs').replace(/\\/g, '/')
+}
+
+function resolveCliPath(): string {
+  const base = app.getAppPath().replace(/app\.asar$/i, 'app.asar.unpacked')
+  return path.join(base, 'cli', 'deskpulse.mjs').replace(/\\/g, '/')
 }
 
 function buildSnapshot(): AppStateSnapshot {
@@ -105,6 +213,7 @@ function buildSnapshot(): AppStateSnapshot {
     bubblePlacement: windows.getBubblePlacement(),
     shortcutError,
     mcpServerPath: resolveMcpServerPath(),
+    cliPath: resolveCliPath(),
     platform: process.platform,
     dataDir: store.getDataDir(),
     version: APP_VERSION
@@ -183,6 +292,7 @@ function setupIpc(): void {
   ipcMain.handle(IPC_CHANNELS.UPDATE_SETTINGS, async (_e, patch: Partial<AppSettings>) => {
     const prev = store.getSettings()
     const next = store.updateSettings(patch)
+    let needsExtraBroadcast = false
 
     if (patch.alwaysOnTop !== undefined || patch.displayMode !== undefined) {
       windows.syncOverlaySettings()
@@ -192,6 +302,7 @@ function setupIpc(): void {
     }
     if (patch.globalShortcut !== undefined && patch.globalShortcut !== prev.globalShortcut) {
       const ok = registerAppShortcut(next.globalShortcut)
+      needsExtraBroadcast = true
       if (!ok) {
         // Restore previous valid shortcut in storage & OS while keeping shortcutError visible to user
         store.updateSettings({ globalShortcut: prev.globalShortcut })
@@ -207,6 +318,13 @@ function setupIpc(): void {
       (patch.gatewayHost !== undefined && patch.gatewayHost !== prev.gatewayHost)
     ) {
       await gateway.start(next.gatewayPort, next.gatewayHost)
+      writeRuntimeDiscoveryFile()
+      needsExtraBroadcast = true
+    } else if (patch.gatewayAuthEnabled !== undefined) {
+      writeRuntimeDiscoveryFile()
+    }
+    if (patch.dnd !== undefined) {
+      windows.syncOverlayVisibility()
     }
     if (
       patch.remoteChannels !== undefined ||
@@ -214,14 +332,18 @@ function setupIpc(): void {
       (patch.gatewayPort !== undefined && patch.gatewayPort !== prev.gatewayPort)
     ) {
       remoteChannels?.syncFromSettings()
+      needsExtraBroadcast = true
     }
 
-    broadcastState()
+    if (needsExtraBroadcast) {
+      broadcastState()
+    }
     return buildSnapshot()
   })
 
   ipcMain.handle(IPC_CHANNELS.REGENERATE_TOKEN, () => {
     store.regenerateToken()
+    writeRuntimeDiscoveryFile()
     return buildSnapshot()
   })
 
@@ -263,7 +385,10 @@ function setupIpc(): void {
   })
 
   ipcMain.handle(IPC_CHANNELS.DELETE_TODO, (_e, id: string) => {
-    return store.deleteTodo(id)
+    pythonRunner.cancelTodoRuns(id)
+    const deleted = store.deleteTodo(id)
+    if (deleted) windows.syncOverlayVisibility()
+    return deleted
   })
 
   ipcMain.handle(
@@ -508,6 +633,57 @@ function setupIpc(): void {
     return buildSnapshot()
   })
 
+  ipcMain.handle(IPC_CHANNELS.CHECK_UPDATES, async () => {
+    return checkLatestGithubRelease()
+  })
+
+  ipcMain.handle(IPC_CHANNELS.EXPORT_BACKUP, async () => {
+    const parent = windows.getDashboardWindow()
+    const defaultName = `deskpulse-backup-${new Date().toISOString().slice(0, 10)}.json`
+    const options: Electron.SaveDialogOptions = {
+      title: '导出 DeskPulse 数据备份',
+      defaultPath: path.join(os.homedir(), 'Downloads', defaultName),
+      filters: [{ name: 'JSON 备份文件', extensions: ['json'] }]
+    }
+    const result = parent
+      ? await dialog.showSaveDialog(parent, options)
+      : await dialog.showSaveDialog(options)
+    if (result.canceled || !result.filePath) return { ok: false }
+    try {
+      fs.writeFileSync(
+        result.filePath,
+        JSON.stringify(store.exportBackupPayload(), null, 2),
+        'utf-8'
+      )
+      return { ok: true, filePath: result.filePath }
+    } catch (err) {
+      return { ok: false, error: err instanceof Error ? err.message : String(err) }
+    }
+  })
+
+  ipcMain.handle(IPC_CHANNELS.IMPORT_BACKUP, async () => {
+    const parent = windows.getDashboardWindow()
+    const options: Electron.OpenDialogOptions = {
+      title: '导入 DeskPulse 数据备份',
+      filters: [{ name: 'JSON 备份文件', extensions: ['json'] }],
+      properties: ['openFile']
+    }
+    const result = parent
+      ? await dialog.showOpenDialog(parent, options)
+      : await dialog.showOpenDialog(options)
+    if (result.canceled || result.filePaths.length === 0) return { ok: false }
+    try {
+      const parsed = JSON.parse(fs.readFileSync(result.filePaths[0], 'utf-8'))
+      const counts = store.importBackupPayload(parsed)
+      return {
+        ok: true,
+        summary: `已导入 ${counts.todos} 条待办、${counts.notes} 条随手记、${counts.blueprints} 个 3D 形象`
+      }
+    } catch (err) {
+      return { ok: false, error: err instanceof Error ? err.message : String(err) }
+    }
+  })
+
   ipcMain.on(IPC_CHANNELS.OVERLAY_SET_INTERACTIVE, (_e, interactive: boolean) => {
     windows.setOverlayInteractive(Boolean(interactive))
   })
@@ -561,7 +737,8 @@ app.on('second-instance', () => {
   windows?.openDashboard()
 })
 
-app.whenReady().then(async () => {
+if (gotLock) {
+  app.whenReady().then(async () => {
   const dataDir = process.env.DESKPULSE_DATA_DIR || path.join(app.getPath('userData'), 'data')
   store = new DeskPulseStore(dataDir)
   windows = new WindowManager(store, () => broadcastState())
@@ -611,12 +788,48 @@ app.whenReady().then(async () => {
 
   pythonRunner = new PythonScriptRunner(store)
   let resolveGatewayUrl = (): string => `http://127.0.0.1:${store.getSettings().gatewayPort}`
-  scheduler = new DeskPulseScheduler(store, pythonRunner, () => resolveGatewayUrl())
+  scheduler = new DeskPulseScheduler(
+    store,
+    pythonRunner,
+    () => resolveGatewayUrl(),
+    () => windows.onDndEnded()
+  )
   gateway = new GatewayServer(
     store,
     () => broadcastState(),
     layoutDebugHandler,
-    (todoId, opts) => scheduler.triggerTodo(todoId, opts)
+    (todoId, opts) => scheduler.triggerTodo(todoId, opts),
+    (runId) => pythonRunner.cancelRun(runId),
+    async (text, hint, commit) => {
+      const res = await parseNaturalCapture(store.getSettings().ai, text, hint)
+      if (commit && res.items.length > 0) {
+        for (const item of res.items) {
+          if (item.kind === 'todo') {
+            store.createTodo({
+              title: item.title,
+              notes: item.content,
+              dueAt: item.remindAt,
+              remindAt: item.remindAt,
+              priority: item.priority ?? 'medium',
+              repeat: item.repeat ?? 'none',
+              repeatIntervalMinutes: item.repeatIntervalMinutes,
+              cronExpression: item.cronExpression,
+              tags: item.tags ?? []
+            })
+          } else {
+            store.createNote({
+              title: item.title,
+              content: item.content || item.title,
+              category: item.category ?? 'daily',
+              tags: item.tags ?? [],
+              source: 'ai'
+            })
+          }
+        }
+      }
+      return res
+    },
+    () => windows.syncOverlayVisibility()
   )
   resolveGatewayUrl = () => gateway.getStatus().baseUrl
   remoteChannels = new RemoteChannelManager(store, gateway, () => broadcastState())
@@ -637,6 +850,20 @@ app.whenReady().then(async () => {
       store.updateSettings({ alwaysOnTop: !cur })
       windows.syncOverlaySettings()
     },
+    setDndMinutes: (minutes) => {
+      const prevDnd = store.getSettings().dnd
+      if (minutes === null) {
+        store.updateSettings({ dnd: { ...prevDnd, enabled: false, until: undefined } })
+        windows.onDndEnded()
+      } else if (minutes === 0) {
+        store.updateSettings({ dnd: { ...prevDnd, enabled: true, until: undefined } })
+        windows.syncOverlayVisibility()
+      } else {
+        const until = new Date(Date.now() + minutes * 60_000).toISOString()
+        store.updateSettings({ dnd: { ...prevDnd, enabled: true, until } })
+        windows.syncOverlayVisibility()
+      }
+    },
     resetOverlayPosition: () => windows.resetOverlayPosition(),
     quit: () => {
       windows.setQuitting(true)
@@ -645,11 +872,12 @@ app.whenReady().then(async () => {
   })
 
   store.on('change', () => broadcastState())
-  store.on('notification:created', () => windows.onNotificationCreated())
+  store.on('notification:created', (item: NotificationItem) => windows.onNotificationCreated(item))
   store.on('notification:resolved', () => windows.syncOverlayVisibility())
 
   setupIpc()
   await gateway.start()
+  writeRuntimeDiscoveryFile()
   remoteChannels.start()
   scheduler.start()
   tray.init()
@@ -668,7 +896,8 @@ app.whenReady().then(async () => {
   if (!process.argv.includes('--background')) {
     windows.openDashboard('notifications')
   }
-})
+  })
+}
 
 app.on('activate', () => {
   windows?.openDashboard()
@@ -682,6 +911,7 @@ app.on('before-quit', async () => {
   scheduler?.stop()
   pythonRunner?.stopAll()
   tray?.destroy()
+  removeRuntimeDiscoveryFile()
   await gateway?.stop()
 })
 

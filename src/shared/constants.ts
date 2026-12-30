@@ -1,6 +1,6 @@
 import type { AccentPalette, AiConfig, AppSettings, NoteCategory, PetPresetId, WidgetPresetId } from './types'
 
-export const APP_VERSION = '0.2.4'
+export const APP_VERSION = '0.2.5'
 export const DEFAULT_GATEWAY_PORT = 47890
 export const OVERLAY_LAYOUT_VERSION = 2
 
@@ -24,6 +24,10 @@ export const DEFAULT_SETTINGS: AppSettings = {
   soundVolume: 0.65,
   launchAtLogin: false,
   powerSaveFps: true,
+  dnd: {
+    enabled: false,
+    allowUrgent: true
+  },
   gatewayHost: '0.0.0.0',
   gatewayPort: DEFAULT_GATEWAY_PORT,
   gatewayToken: '',
@@ -213,5 +217,8 @@ export const IPC_CHANNELS = {
   OPEN_EXTERNAL: 'deskpulse:open-external',
   TRIGGER_TEST_NOTIFICATION: 'deskpulse:trigger-test-notification',
   CHANNELS_RECONNECT: 'deskpulse:channels-reconnect',
-  PET_CURSOR_GAZE: 'deskpulse:pet-cursor-gaze'
+  PET_CURSOR_GAZE: 'deskpulse:pet-cursor-gaze',
+  CHECK_UPDATES: 'deskpulse:check-updates',
+  EXPORT_BACKUP: 'deskpulse:export-backup',
+  IMPORT_BACKUP: 'deskpulse:import-backup'
 } as const
