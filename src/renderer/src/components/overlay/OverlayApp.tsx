@@ -199,7 +199,7 @@ export const OverlayApp: React.FC<OverlayAppProps> = ({ snapshot }) => {
                 window.clearTimeout(tapTimerRef.current)
                 tapTimerRef.current = null
               }
-              void bridge.openDashboard('notifications')
+              void bridge.openDashboard()
             }}
             className="group relative flex flex-col items-center cursor-grab active:cursor-grabbing"
           >
@@ -281,7 +281,7 @@ export const OverlayApp: React.FC<OverlayAppProps> = ({ snapshot }) => {
                 type="button"
                 onClick={(e) => {
                   e.stopPropagation()
-                  void bridge.openDashboard('notifications')
+                  void bridge.openDashboard()
                 }}
                 className="flex h-6 w-6 cursor-pointer items-center justify-center rounded-full transition hover:bg-white/12"
                 style={{ color: 'var(--dp-text-primary)' }}

@@ -558,7 +558,7 @@ function setupIpc(): void {
 }
 
 app.on('second-instance', () => {
-  windows?.openDashboard('notifications')
+  windows?.openDashboard()
 })
 
 app.whenReady().then(async () => {
@@ -671,7 +671,7 @@ app.whenReady().then(async () => {
 })
 
 app.on('activate', () => {
-  windows?.openDashboard('notifications')
+  windows?.openDashboard()
 })
 
 app.on('before-quit', async () => {

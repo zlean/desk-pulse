@@ -79,6 +79,7 @@ export const DashboardApp: React.FC<DashboardAppProps> = ({ snapshot, resolvedTh
   const [activeTab, setActiveTab] = useState<DashboardTab>(getInitialDashboardTab)
   const bridge = useMemo(() => getBridge(), [])
   const palette = ACCENT_TOKENS[snapshot.settings.accent] ?? ACCENT_TOKENS.iris
+  const isMac = snapshot.platform === 'darwin'
 
   useEffect(() => {
     return bridge.onDashboardNavigate((tab) => {
@@ -105,7 +106,9 @@ export const DashboardApp: React.FC<DashboardAppProps> = ({ snapshot, resolvedTh
     <div className="dp-dashboard-bg flex h-full w-full flex-col overflow-hidden select-none">
       {/* Custom Commercial Frameless Titlebar */}
       <header
-        className="dp-titlebar-drag flex h-12 shrink-0 items-center justify-between border-b px-4"
+        className={`dp-titlebar-drag flex h-12 shrink-0 items-center justify-between border-b pr-4 ${
+          isMac ? 'pl-[86px]' : 'pl-4'
+        }`}
         style={{
           borderColor: 'var(--dp-border)',
           background: 'var(--dp-bg-sidebar)'
@@ -210,35 +213,39 @@ export const DashboardApp: React.FC<DashboardAppProps> = ({ snapshot, resolvedTh
             {resolvedTheme === 'dark' ? <Sun className="h-3.5 w-3.5" /> : <Moon className="h-3.5 w-3.5" />}
           </button>
 
-          <div className="mx-1 h-4 w-[1px]" style={{ background: 'var(--dp-border)' }} />
+          {!isMac && (
+            <>
+              <div className="mx-1 h-4 w-[1px]" style={{ background: 'var(--dp-border)' }} />
 
-          <button
-            type="button"
-            onClick={() => bridge.minimizeWindow()}
-            className="flex h-7 w-7 cursor-pointer items-center justify-center rounded-lg transition hover:bg-white/10"
-            style={{ color: 'var(--dp-text-secondary)' }}
-            title="最小化"
-          >
-            <Minus className="h-3.5 w-3.5" />
-          </button>
-          <button
-            type="button"
-            onClick={() => bridge.maximizeWindow()}
-            className="flex h-7 w-7 cursor-pointer items-center justify-center rounded-lg transition hover:bg-white/10"
-            style={{ color: 'var(--dp-text-secondary)' }}
-            title="最大化/还原"
-          >
-            <Square className="h-3 w-3" />
-          </button>
-          <button
-            type="button"
-            onClick={() => bridge.closeWindow()}
-            className="flex h-7 w-7 cursor-pointer items-center justify-center rounded-lg transition hover:bg-rose-500/20 hover:text-rose-400"
-            style={{ color: 'var(--dp-text-secondary)' }}
-            title="隐藏到系统托盘"
-          >
-            <X className="h-3.5 w-3.5" />
-          </button>
+              <button
+                type="button"
+                onClick={() => bridge.minimizeWindow()}
+                className="flex h-7 w-7 cursor-pointer items-center justify-center rounded-lg transition hover:bg-white/10"
+                style={{ color: 'var(--dp-text-secondary)' }}
+                title="最小化"
+              >
+                <Minus className="h-3.5 w-3.5" />
+              </button>
+              <button
+                type="button"
+                onClick={() => bridge.maximizeWindow()}
+                className="flex h-7 w-7 cursor-pointer items-center justify-center rounded-lg transition hover:bg-white/10"
+                style={{ color: 'var(--dp-text-secondary)' }}
+                title="最大化/还原"
+              >
+                <Square className="h-3 w-3" />
+              </button>
+              <button
+                type="button"
+                onClick={() => bridge.closeWindow()}
+                className="flex h-7 w-7 cursor-pointer items-center justify-center rounded-lg transition hover:bg-rose-500/20 hover:text-rose-400"
+                style={{ color: 'var(--dp-text-secondary)' }}
+                title="隐藏到系统托盘"
+              >
+                <X className="h-3.5 w-3.5" />
+              </button>
+            </>
+          )}
         </div>
       </header>
 

@@ -628,13 +628,21 @@ export class WindowManager {
     const theme = this.store.getSettings().theme
     const bgColor = theme === 'light' ? '#F3F5FA' : '#0A0D14'
 
+    const isMac = process.platform === 'darwin'
     const win = new BrowserWindow({
       width: 1180,
       height: 760,
       minWidth: 960,
       minHeight: 620,
-      frame: false,
-      titleBarStyle: 'hidden',
+      ...(isMac
+        ? {
+            titleBarStyle: 'hidden',
+            trafficLightPosition: { x: 16, y: 17 }
+          }
+        : {
+            frame: false,
+            titleBarStyle: 'hidden'
+          }),
       backgroundColor: bgColor,
       icon: process.platform === 'linux' ? createAppWindowIcon() : undefined,
       show: false,

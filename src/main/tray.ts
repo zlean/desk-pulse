@@ -142,7 +142,7 @@ export class DeskPulseTray {
     this.tray = new Tray(icon)
     this.tray.setToolTip('DeskPulse · 桌面强提醒与萌宠助手')
     this.tray.on('click', () => {
-      this.actions.openDashboard('notifications')
+      this.actions.openDashboard()
     })
     this.refresh()
   }
@@ -180,7 +180,7 @@ export class DeskPulseTray {
       },
       {
         label: '打开控制台',
-        click: () => this.actions.openDashboard('notifications')
+        click: () => this.actions.openDashboard()
       },
       {
         label: '待办与定时任务',
