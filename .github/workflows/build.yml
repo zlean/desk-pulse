@@ -2,6 +2,24 @@ name: Build & Release Windows, macOS & Linux Installers
 
 on:
   workflow_dispatch:
+    inputs:
+      platform:
+        description: '构建目标平台（手动测试建议选单平台以节省免费分钟数，macOS 私有仓库按 10x 计费）'
+        type: choice
+        default: linux
+        options:
+          - linux
+          - windows
+          - macos
+          - all
+      include_arm64:
+        description: 'Windows/Linux 同时构建 arm64（正式打 tag 时默认全架构构建）'
+        type: boolean
+        default: false
+      upload_artifacts:
+        description: '手动构建时是否上传临时 Artifact（保留 1 天；正式 tag 发版直传 Release，不占 Artifact 额度）'
+        type: boolean
+        default: false
   push:
     tags:
       - 'v*'
@@ -9,46 +27,152 @@ on:
 permissions:
   contents: write
 
+concurrency:
+  group: build-${{ github.ref }}
+  cancel-in-progress: ${{ !startsWith(github.ref, 'refs/tags/') }}
+
 jobs:
+  setup:
+    name: Prepare Build Plan & Draft Release
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    outputs:
+      is_release: ${{ steps.plan.outputs.is_release }}
+      release_tag: ${{ steps.plan.outputs.release_tag }}
+      run_windows: ${{ steps.plan.outputs.run_windows }}
+      run_macos: ${{ steps.plan.outputs.run_macos }}
+      run_linux: ${{ steps.plan.outputs.run_linux }}
+      include_arm64: ${{ steps.plan.outputs.include_arm64 }}
+      upload_artifacts: ${{ steps.plan.outputs.upload_artifacts }}
+    steps:
+      - name: Compute build matrix & quota-safe options
+        id: plan
+        shell: bash
+        run: |
+          if [[ "${GITHUB_REF}" == refs/tags/v* ]]; then
+            echo "is_release=true" >> "$GITHUB_OUTPUT"
+            echo "release_tag=${GITHUB_REF_NAME}" >> "$GITHUB_OUTPUT"
+            echo "run_windows=true" >> "$GITHUB_OUTPUT"
+            echo "run_macos=true" >> "$GITHUB_OUTPUT"
+            echo "run_linux=true" >> "$GITHUB_OUTPUT"
+            echo "include_arm64=true" >> "$GITHUB_OUTPUT"
+            # Tag releases upload directly to GitHub Release (0 MB Actions Artifact storage!)
+            echo "upload_artifacts=false" >> "$GITHUB_OUTPUT"
+          else
+            plat="${{ inputs.platform || 'linux' }}"
+            echo "is_release=false" >> "$GITHUB_OUTPUT"
+            echo "release_tag=" >> "$GITHUB_OUTPUT"
+            echo "run_windows=$( { [ "$plat" = "all" ] || [ "$plat" = "windows" ]; } && echo true || echo false )" >> "$GITHUB_OUTPUT"
+            echo "run_macos=$( { [ "$plat" = "all" ] || [ "$plat" = "macos" ]; } && echo true || echo false )" >> "$GITHUB_OUTPUT"
+            echo "run_linux=$( { [ "$plat" = "all" ] || [ "$plat" = "linux" ]; } && echo true || echo false )" >> "$GITHUB_OUTPUT"
+            echo "include_arm64=${{ inputs.include_arm64 == true }}" >> "$GITHUB_OUTPUT"
+            echo "upload_artifacts=${{ inputs.upload_artifacts == true }}" >> "$GITHUB_OUTPUT"
+          fi
+
+      - name: Create or reuse Draft GitHub Release
+        if: steps.plan.outputs.is_release == 'true'
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          RELEASE_TAG: ${{ steps.plan.outputs.release_tag }}
+        shell: bash
+        run: |
+          if gh release view "$RELEASE_TAG" --repo "$GITHUB_REPOSITORY" >/dev/null 2>&1; then
+            echo "Reusing existing release ${RELEASE_TAG}"
+          else
+            gh release create "$RELEASE_TAG" \
+              --repo "$GITHUB_REPOSITORY" \
+              --draft \
+              --title "$RELEASE_TAG" \
+              --generate-notes
+          fi
+
   build-windows:
-    name: Build Windows (${{ matrix.arch }} NSIS + Portable)
+    name: Build Windows Installers
+    needs: [setup]
+    if: needs.setup.outputs.run_windows == 'true'
     runs-on: windows-latest
-    strategy:
-      fail-fast: false
-      matrix:
-        arch: [x64, arm64]
+    timeout-minutes: 25
     steps:
       - uses: actions/checkout@v5
       - uses: actions/setup-node@v5
         with:
           node-version: 22
           cache: npm
+      - name: Cache Electron & electron-builder binaries
+        uses: actions/cache@v4
+        with:
+          path: |
+            ~/AppData/Local/electron/Cache
+            ~/AppData/Local/electron-builder/Cache
+          key: electron-cache-win-${{ hashFiles('package-lock.json') }}
+          restore-keys: electron-cache-win-
       - run: npm ci
-      - name: Build Windows ${{ matrix.arch }} installers
-        run: npm run build && npx electron-builder --win --${{ matrix.arch }} --config electron-builder.yml --publish never
-      - name: Verify Windows ${{ matrix.arch }} artifacts
+      - run: npm run build
+      - name: Package Windows x64 (NSIS + Portable)
+        run: npx electron-builder --win --x64 --config electron-builder.yml --publish never
+      - name: Package Windows arm64 (NSIS + Portable)
+        if: needs.setup.outputs.include_arm64 == 'true'
+        run: npx electron-builder --win --arm64 --config electron-builder.yml --publish never
+      - name: Verify Windows artifacts
         shell: pwsh
         run: |
-          $files = Get-ChildItem -Path dist -Filter "*-win-${{ matrix.arch }}-*.exe"
-          $files | Format-Table Name, Length
-          if ($files.Count -lt 2) {
-            throw "Expected 2 Windows ${{ matrix.arch }} .exe installers (setup + portable), found $($files.Count)"
+          $x64 = Get-ChildItem -Path dist -Filter "*-win-x64-*.exe"
+          $x64 | Format-Table Name, Length
+          if ($x64.Count -lt 2) {
+            throw "Expected 2 Windows x64 .exe installers, found $($x64.Count)"
           }
-      - uses: actions/upload-artifact@v4
+          if ("${{ needs.setup.outputs.include_arm64 }}" -eq "true") {
+            $arm64 = Get-ChildItem -Path dist -Filter "*-win-arm64-*.exe"
+            $arm64 | Format-Table Name, Length
+            if ($arm64.Count -lt 2) {
+              throw "Expected 2 Windows arm64 .exe installers, found $($arm64.Count)"
+            }
+          }
+      - name: Upload Windows installers directly to Draft Release (0 MB Artifact storage)
+        if: needs.setup.outputs.is_release == 'true'
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          RELEASE_TAG: ${{ needs.setup.outputs.release_tag }}
+        shell: pwsh
+        run: |
+          $files = @(Get-ChildItem -Path dist -Filter "*-win-*.exe" | ForEach-Object { $_.FullName })
+          $ok = $false
+          for ($attempt = 1; $attempt -le 3; $attempt++) {
+            gh release upload $env:RELEASE_TAG @files --repo $env:GITHUB_REPOSITORY --clobber
+            if ($LASTEXITCODE -eq 0) { $ok = $true; break }
+            Write-Host "Upload attempt $attempt failed, retrying in 5s..."
+            Start-Sleep -Seconds 5
+          }
+          if (-not $ok) { throw "Failed to upload Windows installers to Release" }
+      - name: Upload temporary manual-build artifact (1-day retention)
+        if: needs.setup.outputs.upload_artifacts == 'true'
+        uses: actions/upload-artifact@v4
         with:
-          name: DeskPulse-Windows-${{ matrix.arch }}
-          path: dist/*-win-${{ matrix.arch }}-*.exe
+          name: DeskPulse-Windows
+          path: dist/*-win-*.exe
+          retention-days: 1
           if-no-files-found: error
 
   build-macos:
-    name: Build macOS (arm64 + x64 DMG & ZIP)
+    name: Build macOS Installers (arm64 + x64)
+    needs: [setup]
+    if: needs.setup.outputs.run_macos == 'true'
     runs-on: macos-latest
+    timeout-minutes: 25
     steps:
       - uses: actions/checkout@v5
       - uses: actions/setup-node@v5
         with:
           node-version: 22
           cache: npm
+      - name: Cache Electron & electron-builder binaries
+        uses: actions/cache@v4
+        with:
+          path: |
+            ~/Library/Caches/electron
+            ~/Library/Caches/electron-builder
+          key: electron-cache-mac-${{ hashFiles('package-lock.json') }}
+          restore-keys: electron-cache-mac-
       - run: npm ci
       - run: npm run dist:mac
       - name: Verify macOS installer artifacts
@@ -61,88 +185,135 @@ jobs:
             echo "Expected 2 DMG and 2 ZIP files (arm64 + x64), got dmg=$dmg_count zip=$zip_count"
             exit 1
           fi
-      - uses: actions/upload-artifact@v4
+      - name: Upload macOS installers directly to Draft Release (0 MB Artifact storage)
+        if: needs.setup.outputs.is_release == 'true'
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          RELEASE_TAG: ${{ needs.setup.outputs.release_tag }}
+        shell: bash
+        run: |
+          for attempt in 1 2 3; do
+            if gh release upload "$RELEASE_TAG" dist/*.dmg dist/*.zip --repo "$GITHUB_REPOSITORY" --clobber; then
+              exit 0
+            fi
+            echo "Upload attempt ${attempt} failed, retrying in 5s..."
+            sleep 5
+          done
+          exit 1
+      - name: Upload temporary manual-build artifact (1-day retention)
+        if: needs.setup.outputs.upload_artifacts == 'true'
+        uses: actions/upload-artifact@v4
         with:
           name: DeskPulse-macOS
           path: |
             dist/*.dmg
             dist/*.zip
+          retention-days: 1
           if-no-files-found: error
 
   build-linux:
-    name: Build Linux (${{ matrix.arch }} AppImage + deb + rpm + tar.gz)
+    name: Build Linux Installers
+    needs: [setup]
+    if: needs.setup.outputs.run_linux == 'true'
     runs-on: ubuntu-latest
-    strategy:
-      fail-fast: false
-      matrix:
-        arch: [x64, arm64]
+    timeout-minutes: 25
     steps:
       - uses: actions/checkout@v5
       - uses: actions/setup-node@v5
         with:
           node-version: 22
           cache: npm
+      - name: Cache Electron & electron-builder binaries
+        uses: actions/cache@v4
+        with:
+          path: |
+            ~/.cache/electron
+            ~/.cache/electron-builder
+          key: electron-cache-linux-${{ hashFiles('package-lock.json') }}
+          restore-keys: electron-cache-linux-
       - name: Install rpmbuild for .rpm packaging
-        run: sudo apt-get update && sudo apt-get install -y rpm
+        run: sudo apt-get update && sudo apt-get install -y --no-install-recommends rpm
       - run: npm ci
-      - name: Build Linux ${{ matrix.arch }} installers
-        run: npm run build && npx electron-builder --linux --${{ matrix.arch }} --config electron-builder.yml --publish never
-      - name: Verify Linux ${{ matrix.arch }} artifacts
+      - run: npm run build
+      - name: Package Linux x64 (AppImage + deb + rpm + tar.gz)
+        run: npx electron-builder --linux --x64 --config electron-builder.yml --publish never
+      - name: Package Linux arm64 (AppImage + deb + rpm + tar.gz)
+        if: needs.setup.outputs.include_arm64 == 'true'
+        run: npx electron-builder --linux --arm64 --config electron-builder.yml --publish never
+      - name: Verify Linux artifacts
         shell: bash
         run: |
           ls -lh dist/*.AppImage dist/*.deb dist/*.rpm dist/*.tar.gz
-          for ext in AppImage deb rpm tar.gz; do
-            if ! compgen -G "dist/*.${ext}" > /dev/null; then
-              echo "Missing Linux ${{ matrix.arch }} .${ext} artifact"
+          expected_arches="x86_64.AppImage amd64.deb x86_64.rpm x64.tar.gz"
+          if [ "${{ needs.setup.outputs.include_arm64 }}" = "true" ]; then
+            expected_arches="${expected_arches} arm64.AppImage arm64.deb aarch64.rpm arm64.tar.gz"
+          fi
+          for suffix in $expected_arches; do
+            if ! compgen -G "dist/*-linux-${suffix}" > /dev/null; then
+              echo "Missing Linux artifact matching dist/*-linux-${suffix}"
               exit 1
             fi
           done
-      - uses: actions/upload-artifact@v4
+      - name: Upload Linux installers directly to Draft Release (0 MB Artifact storage)
+        if: needs.setup.outputs.is_release == 'true'
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          RELEASE_TAG: ${{ needs.setup.outputs.release_tag }}
+        shell: bash
+        run: |
+          for attempt in 1 2 3; do
+            if gh release upload "$RELEASE_TAG" dist/*.AppImage dist/*.deb dist/*.rpm dist/*.tar.gz --repo "$GITHUB_REPOSITORY" --clobber; then
+              exit 0
+            fi
+            echo "Upload attempt ${attempt} failed, retrying in 5s..."
+            sleep 5
+          done
+          exit 1
+      - name: Upload temporary manual-build artifact (1-day retention)
+        if: needs.setup.outputs.upload_artifacts == 'true'
+        uses: actions/upload-artifact@v4
         with:
-          name: DeskPulse-Linux-${{ matrix.arch }}
+          name: DeskPulse-Linux
           path: |
             dist/*.AppImage
             dist/*.deb
             dist/*.rpm
             dist/*.tar.gz
+          retention-days: 1
           if-no-files-found: error
 
   publish-release:
-    name: Attach All Platform Installers (Win + macOS + Linux) to Release
-    needs: [build-windows, build-macos, build-linux]
-    if: startsWith(github.ref, 'refs/tags/v')
+    name: Verify & Publish GitHub Release (16 Installers)
+    needs: [setup, build-windows, build-macos, build-linux]
+    if: needs.setup.outputs.is_release == 'true'
     runs-on: ubuntu-latest
+    timeout-minutes: 5
     steps:
-      - uses: actions/download-artifact@v4
-        with:
-          path: release-assets
-          merge-multiple: true
-      - name: Verify complete cross-platform release bundle (16 installers)
+      - name: Verify complete cross-platform release bundle & publish
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          RELEASE_TAG: ${{ needs.setup.outputs.release_tag }}
+        shell: bash
         run: |
-          ls -lh release-assets
-          for pattern in \
-            "*-win-x64-setup.exe" "*-win-x64-portable.exe" \
-            "*-win-arm64-setup.exe" "*-win-arm64-portable.exe" \
-            "*-mac-arm64.dmg" "*-mac-arm64.zip" \
-            "*-mac-x64.dmg" "*-mac-x64.zip" \
-            "*-linux-x86_64.AppImage" "*-linux-amd64.deb" "*-linux-x86_64.rpm" "*-linux-x64.tar.gz" \
-            "*-linux-arm64.AppImage" "*-linux-arm64.deb" "*-linux-aarch64.rpm" "*-linux-arm64.tar.gz"; do
-            if ! compgen -G "release-assets/${pattern}" > /dev/null; then
-              echo "Missing expected release asset matching ${pattern}"
+          assets=$(gh release view "$RELEASE_TAG" --repo "$GITHUB_REPOSITORY" --json assets --jq '.assets[].name')
+          echo "Uploaded release assets:"
+          echo "$assets"
+          for suffix in \
+            "-win-x64-setup.exe" "-win-x64-portable.exe" \
+            "-win-arm64-setup.exe" "-win-arm64-portable.exe" \
+            "-mac-arm64.dmg" "-mac-arm64.zip" \
+            "-mac-x64.dmg" "-mac-x64.zip" \
+            "-linux-x86_64.AppImage" "-linux-amd64.deb" "-linux-x86_64.rpm" "-linux-x64.tar.gz" \
+            "-linux-arm64.AppImage" "-linux-arm64.deb" "-linux-aarch64.rpm" "-linux-arm64.tar.gz"; do
+            matched=0
+            while IFS= read -r name; do
+              case "$name" in
+                *"$suffix") matched=1; break ;;
+              esac
+            done <<< "$assets"
+            if [ "$matched" -ne 1 ]; then
+              echo "Missing expected release asset ending with ${suffix}"
               exit 1
             fi
           done
-      - name: Publish installers to GitHub Release
-        uses: softprops/action-gh-release@v2
-        with:
-          generate_release_notes: true
-          fail_on_unmatched_files: true
-          overwrite_files: true
-          files: |
-            release-assets/*.exe
-            release-assets/*.dmg
-            release-assets/*.zip
-            release-assets/*.AppImage
-            release-assets/*.deb
-            release-assets/*.rpm
-            release-assets/*.tar.gz
+          gh release edit "$RELEASE_TAG" --repo "$GITHUB_REPOSITORY" --draft=false
