@@ -42,7 +42,7 @@ async function callGateway(path, options = {}) {
 
 const server = new McpServer({
   name: 'deskpulse',
-  version: '0.2.3'
+  version: '0.2.4'
 })
 
 const LinkSchema = z.object({
