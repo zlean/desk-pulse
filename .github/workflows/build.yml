@@ -69,6 +69,31 @@ jobs:
             echo "upload_artifacts=${{ inputs.upload_artifacts == true }}" >> "$GITHUB_OUTPUT"
           fi
 
+      - name: Checkout version files for release tag validation
+        if: steps.plan.outputs.is_release == 'true'
+        uses: actions/checkout@v5
+        with:
+          sparse-checkout: |
+            package.json
+            src/shared/constants.ts
+            mcp/server.mjs
+
+      - name: Validate release tag matches package.json, constants.ts & mcp/server.mjs
+        if: steps.plan.outputs.is_release == 'true'
+        env:
+          RELEASE_TAG: ${{ steps.plan.outputs.release_tag }}
+        shell: bash
+        run: |
+          tag_ver="${RELEASE_TAG#v}"
+          pkg_ver=$(node -p "require('./package.json').version")
+          const_ver=$(sed -n "s/^export const APP_VERSION = '\([^']*\)'.*/\1/p" src/shared/constants.ts)
+          mcp_ver=$(sed -n "s/.*version: '\([^']*\)'.*/\1/p" mcp/server.mjs | head -n 1)
+          echo "Tag=${tag_ver} package.json=${pkg_ver} constants.ts=${const_ver} mcp=${mcp_ver}"
+          if [ "$tag_ver" != "$pkg_ver" ] || [ "$tag_ver" != "$const_ver" ] || [ "$tag_ver" != "$mcp_ver" ]; then
+            echo "Version mismatch! Ensure package.json, src/shared/constants.ts, and mcp/server.mjs all match ${tag_ver}"
+            exit 1
+          fi
+
       - name: Create or reuse Draft GitHub Release
         if: steps.plan.outputs.is_release == 'true'
         env:
@@ -92,6 +117,8 @@ jobs:
     if: needs.setup.outputs.run_windows == 'true'
     runs-on: windows-latest
     timeout-minutes: 25
+    outputs:
+      checksums: ${{ steps.win_checksums.outputs.checksums }}
     steps:
       - uses: actions/checkout@v5
       - uses: actions/setup-node@v5
@@ -128,6 +155,17 @@ jobs:
               throw "Expected 2 Windows arm64 .exe installers, found $($arm64.Count)"
             }
           }
+      - name: Compute Windows SHA-256 checksums
+        id: win_checksums
+        if: needs.setup.outputs.is_release == 'true'
+        shell: pwsh
+        run: |
+          Add-Content -Path $env:GITHUB_OUTPUT -Value "checksums<<EOF_SHA256"
+          Get-ChildItem -Path dist -Filter "*-win-*.exe" | Sort-Object Name | ForEach-Object {
+            $h = (Get-FileHash -Path $_.FullName -Algorithm SHA256).Hash.ToLowerInvariant()
+            Add-Content -Path $env:GITHUB_OUTPUT -Value "$h  $($_.Name)"
+          }
+          Add-Content -Path $env:GITHUB_OUTPUT -Value "EOF_SHA256"
       - name: Upload Windows installers directly to Draft Release (0 MB Artifact storage)
         if: needs.setup.outputs.is_release == 'true'
         env:
@@ -159,6 +197,8 @@ jobs:
     if: needs.setup.outputs.run_macos == 'true'
     runs-on: macos-latest
     timeout-minutes: 25
+    outputs:
+      checksums: ${{ steps.mac_checksums.outputs.checksums }}
     steps:
       - uses: actions/checkout@v5
       - uses: actions/setup-node@v5
@@ -185,6 +225,16 @@ jobs:
             echo "Expected 2 DMG and 2 ZIP files (arm64 + x64), got dmg=$dmg_count zip=$zip_count"
             exit 1
           fi
+      - name: Compute macOS SHA-256 checksums
+        id: mac_checksums
+        if: needs.setup.outputs.is_release == 'true'
+        shell: bash
+        run: |
+          {
+            echo "checksums<<EOF_SHA256"
+            (cd dist && shasum -a 256 *.dmg *.zip)
+            echo "EOF_SHA256"
+          } >> "$GITHUB_OUTPUT"
       - name: Upload macOS installers directly to Draft Release (0 MB Artifact storage)
         if: needs.setup.outputs.is_release == 'true'
         env:
@@ -217,6 +267,8 @@ jobs:
     if: needs.setup.outputs.run_linux == 'true'
     runs-on: ubuntu-latest
     timeout-minutes: 25
+    outputs:
+      checksums: ${{ steps.linux_checksums.outputs.checksums }}
     steps:
       - uses: actions/checkout@v5
       - uses: actions/setup-node@v5
@@ -254,6 +306,16 @@ jobs:
               exit 1
             fi
           done
+      - name: Compute Linux SHA-256 checksums
+        id: linux_checksums
+        if: needs.setup.outputs.is_release == 'true'
+        shell: bash
+        run: |
+          {
+            echo "checksums<<EOF_SHA256"
+            (cd dist && sha256sum *.AppImage *.deb *.rpm *.tar.gz)
+            echo "EOF_SHA256"
+          } >> "$GITHUB_OUTPUT"
       - name: Upload Linux installers directly to Draft Release (0 MB Artifact storage)
         if: needs.setup.outputs.is_release == 'true'
         env:
@@ -289,12 +351,24 @@ jobs:
     runs-on: ubuntu-latest
     timeout-minutes: 5
     steps:
-      - name: Verify complete cross-platform release bundle & publish
+      - name: Generate & upload SHA256SUMS.txt, verify bundle & publish
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
           RELEASE_TAG: ${{ needs.setup.outputs.release_tag }}
+          WIN_SHA: ${{ needs.build-windows.outputs.checksums }}
+          MAC_SHA: ${{ needs.build-macos.outputs.checksums }}
+          LINUX_SHA: ${{ needs.build-linux.outputs.checksums }}
         shell: bash
         run: |
+          printf '%s\n%s\n%s\n' "$WIN_SHA" "$MAC_SHA" "$LINUX_SHA" | sed '/^[[:space:]]*$/d' | sort -k2 > SHA256SUMS.txt
+          echo "Generated SHA256SUMS.txt:"
+          cat SHA256SUMS.txt
+          if [ "$(wc -l < SHA256SUMS.txt)" -lt 16 ]; then
+            echo "Expected 16 checksum entries in SHA256SUMS.txt"
+            exit 1
+          fi
+          gh release upload "$RELEASE_TAG" SHA256SUMS.txt --repo "$GITHUB_REPOSITORY" --clobber
+
           assets=$(gh release view "$RELEASE_TAG" --repo "$GITHUB_REPOSITORY" --json assets --jq '.assets[].name')
           echo "Uploaded release assets:"
           echo "$assets"
@@ -304,7 +378,8 @@ jobs:
             "-mac-arm64.dmg" "-mac-arm64.zip" \
             "-mac-x64.dmg" "-mac-x64.zip" \
             "-linux-x86_64.AppImage" "-linux-amd64.deb" "-linux-x86_64.rpm" "-linux-x64.tar.gz" \
-            "-linux-arm64.AppImage" "-linux-arm64.deb" "-linux-aarch64.rpm" "-linux-arm64.tar.gz"; do
+            "-linux-arm64.AppImage" "-linux-arm64.deb" "-linux-aarch64.rpm" "-linux-arm64.tar.gz" \
+            "SHA256SUMS.txt"; do
             matched=0
             while IFS= read -r name; do
               case "$name" in
