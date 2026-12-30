@@ -9,10 +9,10 @@ import {
   Clock,
   Loader2,
   Send,
+  Sparkles,
   Terminal,
   Webhook,
-  X,
-  Zap
+  X
 } from 'lucide-react'
 import type {
   AccentPalette,
@@ -23,7 +23,7 @@ import type {
 } from '@shared/types'
 import { ACCENT_TOKENS } from '@shared/constants'
 import { formatRelativeTime } from '@renderer/lib/time'
-import { RichMessage } from '@renderer/components/common/RichMessage'
+import { hasRichMarkdownSyntax, RichMessage } from '@renderer/components/common/RichMessage'
 
 interface NotificationBubbleProps {
   item: NotificationItem
@@ -40,11 +40,11 @@ interface NotificationBubbleProps {
 function getActionButtonClass(style: NotificationAction['style']): string {
   switch (style) {
     case 'primary':
-      return 'text-white shadow-md hover:brightness-110'
+      return 'text-white hover:brightness-110'
     case 'success':
-      return 'bg-emerald-500/90 text-white shadow-md shadow-emerald-500/20 hover:bg-emerald-500'
+      return 'bg-gradient-to-b from-emerald-500 to-emerald-600 text-white hover:brightness-110'
     case 'danger':
-      return 'bg-rose-500/16 text-rose-400 border border-rose-500/30 hover:bg-rose-500/25'
+      return 'bg-rose-500/14 text-rose-400 border border-rose-500/35 hover:bg-rose-500/22'
     default:
       return 'border hover:brightness-110'
   }
@@ -81,21 +81,33 @@ export const NotificationBubble: React.FC<NotificationBubbleProps> = ({
       ? {
           color: '#FB7185',
           badgeBg: 'rgba(244, 63, 94, 0.16)',
-          label: '紧急强提醒',
+          badgeBorder: 'rgba(244, 63, 94, 0.34)',
+          aura: 'radial-gradient(280px circle at 14% -18%, rgba(244, 63, 94, 0.24), transparent 68%)',
+          hairline: 'linear-gradient(90deg, #F43F5E 0%, #FB923C 52%, #F43F5E 100%)',
+          label: '紧急',
+          pulse: true,
           icon: AlertTriangle
         }
       : item.urgency === 'high'
         ? {
             color: '#FBBF24',
-            badgeBg: 'rgba(245, 158, 11, 0.16)',
-            label: '重要提醒',
+            badgeBg: 'rgba(245, 158, 11, 0.15)',
+            badgeBorder: 'rgba(245, 158, 11, 0.32)',
+            aura: 'radial-gradient(280px circle at 14% -18%, rgba(245, 158, 11, 0.2), transparent 68%)',
+            hairline: 'linear-gradient(90deg, #F59E0B 0%, #FDE047 50%, #FB923C 100%)',
+            label: '重要',
+            pulse: true,
             icon: BellRing
           }
         : {
             color: palette.secondary,
             badgeBg: palette.soft,
-            label: '即时通知',
-            icon: Zap
+            badgeBorder: `${palette.primary}3D`,
+            aura: `radial-gradient(280px circle at 14% -18%, ${palette.soft}, transparent 70%)`,
+            hairline: `linear-gradient(90deg, ${palette.primary} 0%, ${palette.secondary} 100%)`,
+            label: '',
+            pulse: false,
+            icon: Sparkles
           }
 
   const UrgencyIcon = urgencyTheme.icon
@@ -238,6 +250,11 @@ export const NotificationBubble: React.FC<NotificationBubbleProps> = ({
     }
   }, [item.callback?.url])
 
+  const isRichMd = React.useMemo(
+    () => hasRichMarkdownSyntax(item.message) || item.message.length > 140,
+    [item.message]
+  )
+
   const showInput =
     item.interaction.type === 'text_input' || item.interaction.type === 'actions_with_input'
   const actions = item.interaction.actions ?? []
@@ -245,44 +262,78 @@ export const NotificationBubble: React.FC<NotificationBubbleProps> = ({
   return (
     <motion.div
       layout
-      initial={{ opacity: 0, scale: 0.9, y: 14 }}
+      role="region"
+      aria-label={item.title}
+      initial={{ opacity: 0, scale: 0.92, y: 12 }}
       animate={{ opacity: 1, scale: 1, y: 0 }}
-      exit={{ opacity: 0, scale: 0.92, y: 10 }}
-      transition={{ type: 'spring', stiffness: 420, damping: 30, mass: 0.8 }}
+      exit={{ opacity: 0, scale: 0.94, y: 8 }}
+      transition={{ type: 'spring', stiffness: 440, damping: 32, mass: 0.78 }}
       data-interactive="true"
-      className="dp-glass-bubble relative w-[364px] max-w-[364px] shrink-0 overflow-hidden rounded-[22px] select-text"
+      className="dp-glass-bubble relative w-[396px] max-w-[396px] shrink-0 overflow-hidden rounded-[24px] select-text"
       style={{
         boxShadow:
           item.urgency === 'urgent'
-            ? '0 24px 56px -12px rgba(2,6,18,0.72), 0 0 0 1.5px rgba(244,63,94,0.55), inset 0 1px 0 rgba(255,255,255,0.22)'
-            : undefined
+            ? '0 26px 60px -14px rgba(2,6,18,0.82), 0 0 0 1.5px rgba(244,63,94,0.52), 0 0 28px -8px rgba(244,63,94,0.34), inset 0 1px 0 rgba(255,255,255,0.24)'
+            : item.urgency === 'high'
+              ? '0 26px 60px -14px rgba(2,6,18,0.78), 0 0 0 1px rgba(245,158,11,0.38), inset 0 1px 0 rgba(255,255,255,0.24)'
+              : undefined
       }}
     >
-      {/* Top gradient specular accent hairline */}
+      {/* Subtle atmospheric ambient corner aura */}
       <div
-        className="h-[2.5px] w-full"
-        style={{
-          background:
-            item.urgency === 'urgent'
-              ? 'linear-gradient(90deg, #F43F5E, #FB923C, #F43F5E)'
-              : item.urgency === 'high'
-                ? 'linear-gradient(90deg, #F59E0B, #FDE047, #FB923C)'
-                : `linear-gradient(90deg, ${palette.primary}, ${palette.secondary})`
-        }}
+        aria-hidden="true"
+        className="pointer-events-none absolute inset-0"
+        style={{ background: urgencyTheme.aura }}
       />
 
-      <div className="p-3.5">
+      {/* Luminous specular top hairline */}
+      <div
+        aria-hidden="true"
+        className="relative h-[2.5px] w-full opacity-95"
+        style={{ background: urgencyTheme.hairline }}
+      />
+
+      <div className="relative px-4 pt-3.5 pb-3.5">
         {/* Top Metadata Header */}
         <div className="flex items-center justify-between gap-2">
           <div className="flex min-w-0 items-center gap-1.5">
             <span
-              className="inline-flex items-center gap-1 rounded-full px-2 py-0.5 text-[10.5px] font-semibold"
-              style={{ background: urgencyTheme.badgeBg, color: urgencyTheme.color }}
+              className="inline-flex items-center gap-1.5 rounded-full border px-2.5 py-[3px] text-[10.5px] font-semibold tracking-tight"
+              style={{
+                background: urgencyTheme.badgeBg,
+                borderColor: urgencyTheme.badgeBorder,
+                color: urgencyTheme.color
+              }}
             >
+              <span className="relative flex h-1.5 w-1.5 shrink-0">
+                {urgencyTheme.pulse && (
+                  <span
+                    className="dp-animate-ring absolute inline-flex h-full w-full rounded-full"
+                    style={{ background: urgencyTheme.color }}
+                  />
+                )}
+                <span
+                  className="relative inline-flex h-1.5 w-1.5 rounded-full"
+                  style={{ background: urgencyTheme.color }}
+                />
+              </span>
               <UrgencyIcon className="h-3 w-3 shrink-0" />
-              <span className="max-w-[110px] truncate">{item.source}</span>
+              <span className="max-w-[126px] truncate">{item.source}</span>
             </span>
-            <span className="text-[11px]" style={{ color: 'var(--dp-text-muted)' }}>
+
+            {urgencyTheme.label && (
+              <span
+                className="rounded-full px-1.5 py-[2px] text-[10px] font-semibold"
+                style={{
+                  background: urgencyTheme.badgeBg,
+                  color: urgencyTheme.color
+                }}
+              >
+                {urgencyTheme.label}
+              </span>
+            )}
+
+            <span className="text-[11px] font-medium" style={{ color: 'var(--dp-text-muted)' }}>
               {formatRelativeTime(item.createdAt)}
             </span>
           </div>
@@ -292,25 +343,26 @@ export const NotificationBubble: React.FC<NotificationBubbleProps> = ({
               <div
                 className="flex items-center gap-0.5 rounded-full border px-1 py-0.5 text-[10.5px]"
                 style={{
-                  borderColor: 'var(--dp-border)',
+                  borderColor: 'var(--dp-border-strong)',
+                  background: 'var(--dp-bg-input)',
                   color: 'var(--dp-text-secondary)'
                 }}
               >
                 <button
                   type="button"
                   onClick={onPrev}
-                  className="cursor-pointer rounded-full p-0.5 hover:bg-white/10"
+                  className="cursor-pointer rounded-full p-0.5 transition hover:bg-white/10"
                   title="上一条"
                 >
                   <ChevronLeft className="h-3 w-3" />
                 </button>
-                <span className="dp-tabular px-1 font-medium">
+                <span className="dp-tabular px-1 font-semibold">
                   {index + 1}/{total}
                 </span>
                 <button
                   type="button"
                   onClick={onNext}
-                  className="cursor-pointer rounded-full p-0.5 hover:bg-white/10"
+                  className="cursor-pointer rounded-full p-0.5 transition hover:bg-white/10"
                   title="下一条"
                 >
                   <ChevronRight className="h-3 w-3" />
@@ -323,7 +375,8 @@ export const NotificationBubble: React.FC<NotificationBubbleProps> = ({
               onClick={() => void handleDismiss()}
               disabled={submitting}
               title="暂不处理 (Esc)"
-              className="flex h-6 w-6 cursor-pointer items-center justify-center rounded-full transition hover:bg-white/10"
+              aria-label="关闭通知"
+              className="flex h-6 w-6 cursor-pointer items-center justify-center rounded-lg border border-transparent transition hover:border-white/10 hover:bg-white/10"
               style={{ color: 'var(--dp-text-muted)' }}
             >
               <X className="h-3.5 w-3.5" />
@@ -331,21 +384,38 @@ export const NotificationBubble: React.FC<NotificationBubbleProps> = ({
           </div>
         </div>
 
-        {/* Title & Rich Link-Aware Message */}
+        {/* Title */}
         <h3
-          className="mt-2.5 text-[14.5px] font-semibold tracking-tight leading-snug"
+          className="mt-2.5 text-[15px] font-semibold tracking-[-0.015em] leading-[1.35]"
           style={{ color: 'var(--dp-text-primary)' }}
         >
           {item.title}
         </h3>
 
-        <div className="dp-scroll mt-1.5 max-h-[120px] pr-1">
-          <RichMessage
-            text={item.message}
-            links={item.links}
-            compact
-            className="text-[12.5px]"
-          />
+        {/* Markdown-capable Message Surface */}
+        <div
+          className={`mt-2 ${
+            isRichMd
+              ? 'rounded-2xl border px-3 py-2.5'
+              : ''
+          }`}
+          style={
+            isRichMd
+              ? {
+                  borderColor: 'var(--dp-border)',
+                  background: 'var(--dp-md-surface)'
+                }
+              : undefined
+          }
+        >
+          <div className="dp-scroll dp-scroll-fade max-h-[250px] pr-1">
+            <RichMessage
+              text={item.message}
+              links={item.links}
+              compact
+              className="text-[12.5px]"
+            />
+          </div>
         </div>
 
         {/* Multi-select interactive chips */}
@@ -372,7 +442,7 @@ export const NotificationBubble: React.FC<NotificationBubbleProps> = ({
                     }}
                   >
                     <span
-                      className="flex h-3.5 w-3.5 items-center justify-center rounded-[5px] border"
+                      className="flex h-3.5 w-3.5 items-center justify-center rounded-[5px] border transition"
                       style={{
                         borderColor: checked ? palette.primary : 'var(--dp-border-strong)',
                         background: checked ? palette.primary : 'transparent'
@@ -390,9 +460,10 @@ export const NotificationBubble: React.FC<NotificationBubbleProps> = ({
               type="button"
               disabled={submitting}
               onClick={() => void submitMulti()}
-              className="flex w-full cursor-pointer items-center justify-center gap-1.5 rounded-xl py-2 text-xs font-semibold text-white shadow-md transition hover:brightness-110 active:scale-[0.99] disabled:opacity-50"
+              className="flex w-full cursor-pointer items-center justify-center gap-1.5 rounded-xl py-2.5 text-xs font-semibold text-white transition hover:brightness-110 active:scale-[0.99] disabled:opacity-50"
               style={{
-                background: `linear-gradient(135deg, ${palette.primary}, ${palette.secondary})`
+                background: `linear-gradient(135deg, ${palette.primary}, ${palette.secondary})`,
+                boxShadow: `0 10px 22px -8px ${palette.glow}, inset 0 1px 0 rgba(255,255,255,0.24)`
               }}
             >
               <Check className="h-3.5 w-3.5" />
@@ -408,11 +479,14 @@ export const NotificationBubble: React.FC<NotificationBubbleProps> = ({
         {showInput && (
           <div className="mt-3">
             <div
-              className="flex items-end gap-1.5 rounded-xl border p-1.5 transition focus-within:ring-2"
-              style={{
-                background: 'var(--dp-bg-input)',
-                borderColor: validationError ? '#FB7185' : 'var(--dp-border-strong)'
-              }}
+              className="flex items-end gap-1.5 rounded-2xl border p-1.5 transition focus-within:ring-2"
+              style={
+                {
+                  background: 'var(--dp-bg-input)',
+                  borderColor: validationError ? '#FB7185' : 'var(--dp-border-strong)',
+                  '--tw-ring-color': `${palette.primary}55`
+                } as React.CSSProperties
+              }
             >
               <textarea
                 ref={inputRef}
@@ -435,7 +509,7 @@ export const NotificationBubble: React.FC<NotificationBubbleProps> = ({
                   }
                 }}
                 placeholder={item.interaction.inputPlaceholder || '输入你的回复内容...'}
-                className="w-full resize-none bg-transparent px-2 py-1 text-xs outline-none placeholder:opacity-55"
+                className="w-full resize-none bg-transparent px-2 py-1 text-xs leading-relaxed outline-none placeholder:opacity-55"
                 style={{ color: 'var(--dp-text-primary)' }}
               />
               {item.interaction.type === 'text_input' && (
@@ -443,9 +517,10 @@ export const NotificationBubble: React.FC<NotificationBubbleProps> = ({
                   type="button"
                   disabled={submitting}
                   onClick={() => void submitTextOnly()}
-                  className="flex h-8 w-8 shrink-0 cursor-pointer items-center justify-center rounded-lg text-white transition hover:brightness-110 active:scale-95 disabled:opacity-50"
+                  className="flex h-8 w-8 shrink-0 cursor-pointer items-center justify-center rounded-xl text-white transition hover:brightness-110 active:scale-95 disabled:opacity-50"
                   style={{
-                    background: `linear-gradient(135deg, ${palette.primary}, ${palette.secondary})`
+                    background: `linear-gradient(135deg, ${palette.primary}, ${palette.secondary})`,
+                    boxShadow: `0 6px 14px -4px ${palette.glow}`
                   }}
                   title="发送回复 (Enter)"
                 >
@@ -475,27 +550,32 @@ export const NotificationBubble: React.FC<NotificationBubbleProps> = ({
                     disabled={submitting}
                     title={act.shortcut ? `${act.label} (快捷键 ${act.shortcut})` : act.label}
                     onClick={() => void submitAction(act)}
-                    className={`flex grow shrink-0 max-w-full cursor-pointer items-center justify-center gap-1 rounded-xl px-2.5 py-2 text-xs font-semibold whitespace-nowrap transition active:scale-[0.97] disabled:opacity-50 ${getActionButtonClass(
+                    className={`flex grow shrink-0 max-w-full cursor-pointer items-center justify-center gap-1.5 rounded-xl px-3 py-2 text-xs font-semibold whitespace-nowrap transition active:scale-[0.97] disabled:opacity-50 ${getActionButtonClass(
                       effectiveStyle
                     )}`}
                     style={
                       isPrimary
                         ? {
                             background: `linear-gradient(135deg, ${palette.primary}, ${palette.secondary})`,
-                            boxShadow: `0 8px 20px -6px ${palette.glow}`
+                            boxShadow: `0 10px 22px -8px ${palette.glow}, inset 0 1px 0 rgba(255,255,255,0.24)`
                           }
-                        : effectiveStyle === 'secondary'
+                        : effectiveStyle === 'success'
                           ? {
-                              background: 'var(--dp-bg-input)',
-                              borderColor: 'var(--dp-border-strong)',
-                              color: 'var(--dp-text-primary)'
+                              boxShadow:
+                                '0 10px 20px -8px rgba(16,185,129,0.45), inset 0 1px 0 rgba(255,255,255,0.22)'
                             }
-                          : undefined
+                          : effectiveStyle === 'secondary'
+                            ? {
+                                background: 'var(--dp-bg-input)',
+                                borderColor: 'var(--dp-border-strong)',
+                                color: 'var(--dp-text-primary)'
+                              }
+                            : undefined
                     }
                   >
                     <span className="min-w-0 truncate">{act.label}</span>
                     {act.shortcut && (
-                      <kbd className="shrink-0 rounded bg-black/20 px-1 py-0.2 text-[9.5px] font-mono opacity-75">
+                      <kbd className="shrink-0 rounded-md border border-white/15 bg-black/20 px-1.5 py-[1px] font-mono text-[9.5px] opacity-85">
                         {act.shortcut}
                       </kbd>
                     )}
@@ -508,7 +588,7 @@ export const NotificationBubble: React.FC<NotificationBubbleProps> = ({
         {/* Subtle Integration Footer */}
         {(item.waitMode === 'sync' || callbackHost || item.todoId || scriptRun) && (
           <div
-            className="mt-3 flex flex-wrap items-center justify-between gap-2 border-t pt-2 text-[10.5px]"
+            className="mt-3 flex flex-wrap items-center justify-between gap-2 border-t pt-2.5 text-[10.5px]"
             style={{ borderColor: 'var(--dp-border)', color: 'var(--dp-text-muted)' }}
           >
             {scriptRun ? (
@@ -549,21 +629,23 @@ export const NotificationBubble: React.FC<NotificationBubbleProps> = ({
                 </span>
               </span>
             ) : item.waitMode === 'sync' ? (
-              <span className="inline-flex items-center gap-1">
+              <span className="inline-flex items-center gap-1.5">
                 <Clock className="h-3 w-3" style={{ color: palette.secondary }} />
                 发起方正在同步等待你的回复
               </span>
             ) : callbackHost ? (
-              <span className="inline-flex max-w-full items-center gap-1 truncate">
+              <span className="inline-flex max-w-full items-center gap-1.5 truncate">
                 <Webhook className="h-3 w-3 shrink-0" style={{ color: palette.primary }} />
                 <span className="truncate">回复后自动回调 → {callbackHost}</span>
               </span>
             ) : (
-              <span className="inline-flex items-center gap-1">
+              <span className="inline-flex items-center gap-1.5">
                 <Clock className="h-3 w-3" style={{ color: palette.secondary }} />
                 定时待办强提醒
               </span>
             )}
+
+            <span className="shrink-0 text-[10px] opacity-60">Esc 忽略</span>
           </div>
         )}
       </div>

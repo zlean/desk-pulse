@@ -10,8 +10,8 @@ export interface Rect {
 export const PET_WINDOW_WIDTH = 264
 export const PET_WINDOW_HEIGHT = 264
 export const BUBBLE_SHADOW_PAD = 20
-export const BUBBLE_DEFAULT_WIDTH = 368 + BUBBLE_SHADOW_PAD * 2
-export const BUBBLE_DEFAULT_HEIGHT = 310 + BUBBLE_SHADOW_PAD * 2
+export const BUBBLE_DEFAULT_WIDTH = 400 + BUBBLE_SHADOW_PAD * 2
+export const BUBBLE_DEFAULT_HEIGHT = 330 + BUBBLE_SHADOW_PAD * 2
 export const SCREEN_EDGE_MARGIN = 12
 export const BUBBLE_GAP = 8
 
